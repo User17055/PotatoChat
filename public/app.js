@@ -1045,6 +1045,16 @@ function receiveCallState(state) {
   paintStage();
 }
 
+// Prefere H.264 na tela, mantendo os outros codecs para aparelhos incompatíveis.
+function preferH264(transceiver) {
+  try {
+    const codecs = globalThis.RTCRtpReceiver?.getCapabilities?.("video")?.codecs || [];
+    const h264 = (codec) => codec.mimeType.toLowerCase() === "video/h264";
+    if (!transceiver?.setCodecPreferences || !codecs.some(h264)) return;
+    transceiver.setCodecPreferences([...codecs.filter(h264), ...codecs.filter((codec) => !h264(codec))]);
+  } catch {}
+}
+
 function attach(slot) {
   const transceiver = call?.slots?.[slot];
   if (!transceiver) return Promise.resolve();
@@ -1267,9 +1277,9 @@ async function startLive(key = currentQuality()) {
   let display;
   if (nativeScreenAvailable() && active.local.screen) stopLive(false);
   try {
-    display = nativeScreenAvailable() ? await startNativeScreen(quality, audio) : await navigator.mediaDevices.getDisplayMedia({
+    display = nativeScreenAvailable() ? await startNativeScreen(quality, true) : await navigator.mediaDevices.getDisplayMedia({
       video: { width: { ideal: quality.width }, height: { ideal: quality.height }, frameRate: { ideal: quality.frameRate, max: quality.frameRate } },
-      audio: true,
+      audio: window.__potatoEmbeddedStream ? { restrictOwnAudio: true } : true,
       systemAudio: "include",
       surfaceSwitching: "include",
       selfBrowserSurface: "exclude"
@@ -1340,6 +1350,7 @@ async function startCall(media) {
   try {
     const peer = await createPeer();
     active.slots = Object.fromEntries(SLOTS.map((slot) => [slot, peer.addTransceiver(SLOT_KIND[slot], { direction: "sendrecv" })]));
+    preferH264(active.slots.screen);
     await Promise.all(SLOTS.map(attach));
     await peer.setLocalDescription(await peer.createOffer());
     socket.emit("webrtc-offer", { id: active.id, description: peer.localDescription, media, state: myState() });
@@ -1401,6 +1412,7 @@ async function acceptCall() {
     const transceivers = peer.getTransceivers();
     active.slots = Object.fromEntries(SLOTS.map((slot, index) => [slot, transceivers[index]]).filter(([, transceiver]) => transceiver));
     transceivers.forEach((transceiver) => { transceiver.direction = "sendrecv"; });
+    preferH264(active.slots.screen);
     await Promise.all(SLOTS.map(attach));
     await flushCandidates();
     await peer.setLocalDescription(await peer.createAnswer());

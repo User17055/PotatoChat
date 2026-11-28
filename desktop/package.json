@@ -7,10 +7,12 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "check": "node --check main.js && node --check preload-site.js && node --check preload-stream.js && node --check vmp-sign.js && node --check test.js",
+    "check": "node --check main.js && node --check preload-site.js && node --check preload-stream.js && node --check vmp-sign.js && node --check test.js && node --check test-integrated.js",
     "sign-dev": "python -m castlabs_evs.vmp sign-pkg node_modules/electron/dist",
     "dist": "electron-builder --win",
-    "test": "electron test.js"
+    "dist:preview": "node build-preview.js",
+    "test": "electron test.js",
+    "test:integrated": "electron test-integrated.js"
   },
   "devDependencies": {
     "electron": "https://github.com/castlabs/electron-releases#v45.2.1+wvcus",

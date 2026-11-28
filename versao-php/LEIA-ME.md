@@ -281,8 +281,9 @@ O botão de telefone no topo da conversa abre o menu: chamada de voz, de vídeo 
 
 A pasta `desktop/`, na raiz do repositório, tem o Potato Chat como programa do Windows. A janela abre o próprio site (`https://potato.andrejrs.com.br/`), então é tudo igual e cada atualização do site já vale no app, sem reinstalar. O que o app acrescenta:
 
-- **Transmitir a tela com som**, com um seletor de telas e janelas (com miniatura). O som que vai junto é o do computador inteiro: se a outra pessoa ouvir eco da própria voz durante a chamada, transmita sem o som.
-- **Netflix e HBO Max dentro do app, como no Rave:** na Batata Watch Party, tocar na Netflix ou na HBO Max abre uma janela do app com o serviço (o login é feito uma vez e fica guardado neste computador; nenhuma senha passa pelo Potato). O player segue a sala do mesmo jeito que a extensão e o app do Android. Por baixo, é a mesma ponte do Android (`android/app/src/main/assets/stream-sync.js`).
+- **Transmitir a tela com som**, com um seletor de telas e janelas (com miniatura). No Windows 11, a captura pede a exclusão do áudio do próprio app (`restrictOwnAudio`), para a voz recebida na chamada não voltar na transmissão. O som de outros programas continua sendo capturado. O áudio da Netflix/HBO Max dentro do próprio Potato também fica de fora: para assistir juntos, use a Watch Party.
+- **H.264 na transmissão:** o site prefere esse codec e mantém os demais para compatibilidade. Isso permite usar o codificador da GPU quando o navegador e a placa o disponibilizam; não garante aceleração nem uma resolução/fps fixos em toda conexão.
+- **Netflix e HBO Max dentro da Watch Party:** no computador, o serviço ocupa o palco do vídeo na mesma janela, com a conversa e os controles da sala acessíveis. Cada pessoa entra na própria conta; os cookies ficam no computador em uma sessão separada da do chat. Play, pause e mudança de posição usam a mesma ponte do Android (`android/app/src/main/assets/stream-sync.js`). A barra do player permite voltar na navegação, recarregar e fechar o player local. Sair da sala encerra o player apenas neste aparelho; fechar o vídeo na sala para para os dois.
 - Abrir o app de novo só traz a janela que já está aberta para a frente; links de fora abrem no navegador.
 
 **Testar e gerar o instalador** (Node 22+):
@@ -291,8 +292,10 @@ A pasta `desktop/`, na raiz do repositório, tem o Potato Chat como programa do 
 cd desktop
 npm install
 npm test        # abre o site de verdade e confere a transmissão, a ponte da Watch Party e o Widevine
+npm run test:integrated # teste local, sem contas, do player integrado e da negociação dos codecs
 npm start       # abre o app
 npm run dist    # gera o instalador em desktop/dist/
+npm run dist:preview # instalador de teste sem assinatura VMP; os serviços podem recusar filmes
 ```
 
 **Assinatura para a Netflix e a HBO Max (uma vez por computador):** elas só tocam num app com a assinatura VMP do Widevine. O app usa o Electron da castLabs, que tem o Widevine, e a assinatura é feita de graça pela conta EVS da castLabs:
@@ -304,6 +307,8 @@ npm run sign-dev                          # só para testar com npm start
 ```
 
 O `npm run dist` assina o app sozinho depois de montar (e falha com aviso se a conta não existir). Sem a assinatura, o resto do app funciona, mas a Netflix e a HBO Max podem recusar o vídeo; nesse caso, a extensão do Chrome continua valendo.
+
+Ao atualizar esta versão, publique também `site/app.js` e `site/index.php`. O primeiro informa ao app quando a sala abre, fecha ou muda de vídeo; o segundo inclui os atalhos da Netflix e da HBO Max. O teste local usa um player sintético: reprodução de títulos protegidos precisa de uma conta do serviço e da assinatura VMP, e deve ser verificada separadamente.
 
 ## Extensão do Chrome
 

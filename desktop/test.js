@@ -1,4 +1,4 @@
-// Teste do app (npm test): abre o site de verdade e confere a ponte da Watch Party, o Widevine e a janela da Netflix.
+// Teste do app (npm test): abre o site de verdade e confere a ponte da Watch Party, o Widevine e o player da Netflix.
 // Não precisa de login: a ponte é testada direto, sem a sala.
 const assert = require("assert");
 const { app, BrowserWindow, components } = require("electron");
@@ -41,7 +41,8 @@ app.whenReady().then(async () => {
     // Site → app: abrir a Netflix. Netflix → site: o "hello" do stream-sync.js chega em window.potatoStream.
     await js(site, `window.__got = []; window.potatoStream = (raw) => window.__got.push(raw);
       window.PotatoAndroid.postMessage(JSON.stringify({ type: "stream-open", service: "netflix", url: "https://www.netflix.com/browse" }))`);
-    const stream = await until(async () => BrowserWindow.getAllWindows().find((win) => win !== site));
+    const stream = await until(async () => site.contentView.children.find((view) => view.webContents && view.webContents !== site.webContents));
+    assert.equal(BrowserWindow.getAllWindows().length, 1, "A Netflix deve ficar dentro da janela do chat");
     await until(() => js(stream, "window.__potatoStreamReady === true"));
     assert.equal(JSON.parse(await until(() => js(site, "window.__got[0]"))).type, "hello");
     assert.doesNotMatch(await js(stream, "navigator.userAgent"), /Electron|Potato/);
@@ -52,7 +53,7 @@ app.whenReady().then(async () => {
     await sleep(1000);
     assert.equal(await js(site, "window.__got.length"), 0);
 
-    console.log("ok: site, ponte, Widevine e janela da Netflix");
+    console.log("ok: site, ponte, Widevine e player integrado da Netflix");
     app.exit(0);
   } catch (error) {
     console.error(error);

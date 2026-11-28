@@ -5251,7 +5251,7 @@ function openWatchService(source) {
 // (android/app/src/main/assets/stream-sync.js) faz o player seguir a sala e conta o que a pessoa faz no player. Este lado
 // só faz a ponte, como a extensão faz no computador: o estado da sala vai para o app, e o que vem de lá vira comando da
 // sala. Os dois começam, pausam e continuam juntos, sem contagem.
-// O app do computador (desktop/) usa a mesma ponte, com a Netflix e a HBO Max numa janela dele.
+// O app do computador usa a mesma ponte e encaixa o serviço no palco, mantendo a conversa ao lado.
 const nativeStream = () => (inAndroid || /PotatoChatDesktop/.test(navigator.userAgent)) && Boolean(window.__potatoNativeStream && window.PotatoAndroid);
 const tellStream = (message) => {
   try { window.PotatoAndroid.postMessage(JSON.stringify(message)); } catch {}
@@ -5266,7 +5266,7 @@ function openNativeStream(service, url) {
 function sendStreamState() {
   if (!nativeStream()) return;
   const now = watch.now && streaming(watch.now) ? { source: watch.now.source, url: watch.now.url || "", uid: watch.now.uid } : null;
-  tellStream({ type: "stream-state", room: { now, playing: watch.playing, position: watch.position, updatedAt: watch.updatedAt, offset: musicClock, choosing: watchScreen } });
+  tellStream({ type: "stream-state", room: { now, playing: watch.playing, position: watch.position, updatedAt: watch.updatedAt, offset: musicClock, choosing: watchScreen, visible: watchRoom && watchView } });
 }
 
 const streamTitle = (url) => (String(url || "").match(/\/watch\/([^?#]+)/) || [])[1] || "";
@@ -5458,6 +5458,7 @@ $("#watch-twitch").addEventListener("submit", (event) => {
 });
 
 function paintWatch() {
+  sendStreamState();
   const item = watch.now;
   watchPanel.classList.toggle("hidden", !watchView);
   watchPanel.classList.toggle("has-video", Boolean(item));
@@ -6481,6 +6482,17 @@ function receiveCallState(state) {
   paintStage();
 }
 
+// Prefere H.264 na tela, mantendo os outros codecs para aparelhos incompatíveis.
+// A aceleração por hardware depende da GPU e do navegador; escolher o codec não a garante.
+function preferH264(transceiver) {
+  try {
+    const codecs = globalThis.RTCRtpReceiver?.getCapabilities?.("video")?.codecs || [];
+    const h264 = (codec) => codec.mimeType.toLowerCase() === "video/h264";
+    if (!transceiver?.setCodecPreferences || !codecs.some(h264)) return;
+    transceiver.setCodecPreferences([...codecs.filter(h264), ...codecs.filter((codec) => !h264(codec))]);
+  } catch {}
+}
+
 function attach(slot) {
   const transceiver = call?.slots?.[slot];
   if (!transceiver) return Promise.resolve();
@@ -6744,7 +6756,7 @@ async function startLive(key = currentQuality(), audio = shareAudio()) {
   try {
     display = nativeScreenAvailable() ? await startNativeScreen(quality, audio) : await navigator.mediaDevices.getDisplayMedia({
       video: { width: { ideal: quality.width }, height: { ideal: quality.height }, frameRate: { ideal: quality.frameRate, max: quality.frameRate } },
-      audio,
+      audio: audio && window.__potatoEmbeddedStream ? { restrictOwnAudio: true } : audio,
       systemAudio: audio ? "include" : "exclude",
       surfaceSwitching: "include",
       selfBrowserSurface: "exclude"
@@ -6856,6 +6868,7 @@ async function sendOffer({ id, from, state, generation = 0 }) {
   try {
     const peer = await createPeer(generation);
     active.slots = Object.fromEntries(SLOTS.map((slot) => [slot, peer.addTransceiver(SLOT_KIND[slot], { direction: "sendrecv" })]));
+    preferH264(active.slots.screen);
     await Promise.all(SLOTS.map(attach));
     await peer.setLocalDescription(await peer.createOffer());
     if (active !== call || active.generation !== generation || peerConnection !== peer) return;
@@ -6945,6 +6958,7 @@ async function receiveOffer({ id, description, from, state, generation = 0 }) {
     const transceivers = peer.getTransceivers();
     active.slots = Object.fromEntries(SLOTS.map((slot, index) => [slot, transceivers[index]]).filter(([, transceiver]) => transceiver));
     transceivers.forEach((transceiver) => { transceiver.direction = "sendrecv"; });
+    preferH264(active.slots.screen);
     await Promise.all(SLOTS.map(attach));
     await flushCandidates();
     await peer.setLocalDescription(await peer.createAnswer());

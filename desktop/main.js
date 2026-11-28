@@ -1,13 +1,13 @@
 // Potato Chat no computador: a janela abre o mesmo site (tudo igual ao navegador). O app acrescenta o que o navegador
 // não dá: transmitir a tela com o som do computador sem extensão e a Netflix e a HBO Max dentro dele, seguindo a
 // Batata Watch Party como no Rave. A ponte é a mesma do app do Android (StreamOverlay.kt + assets/stream-sync.js).
-const { app, BrowserWindow, components, desktopCapturer, ipcMain, session, shell } = require("electron");
+const { app, BrowserWindow, WebContentsView, components, desktopCapturer, ipcMain, session, shell } = require("electron");
 const fs = require("fs");
 const path = require("path");
 
 const SITE = process.env.POTATO_SITE || "https://potato.andrejrs.com.br/";
 const SITE_ORIGIN = new URL(SITE).origin;
-const STREAM_HOSTS = ["www.netflix.com", "play.max.com", "play.hbomax.com"];
+const STREAM_DOMAINS = ["netflix.com", "max.com", "hbomax.com"];
 const SYNC = fs.readFileSync(app.isPackaged ? path.join(process.resourcesPath, "stream-sync.js") : path.join(__dirname, "../android/app/src/main/assets/stream-sync.js"), "utf8");
 const ICON = path.join(__dirname, "icon.png");
 // Um Chrome comum, como no Android: a Netflix recusa navegador que ela não conhece. O site ainda sabe que é o app.
@@ -16,12 +16,16 @@ const CHROME_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 
 let site = null;
 let stream = null;
 let widevine = null;
+let streamBounds = null;
+let streamRoom = null;
+let streamDismissed = false;
+let streamRequest = 0;
 
 const titleId = (url) => (String(url || "").match(/\/watch\/([^?#]+)/) || [])[1] || "";
 const streamUrl = (url) => {
   try {
     const parsed = new URL(url);
-    return parsed.protocol === "https:" && STREAM_HOSTS.includes(parsed.host);
+    return parsed.protocol === "https:" && !parsed.port && STREAM_DOMAINS.some(domain => parsed.hostname === domain || parsed.hostname.endsWith(`.${domain}`));
   } catch {
     return false;
   }
@@ -72,8 +76,11 @@ function start() {
     openOutside(url);
   });
   site.on("closed", () => {
+    closeStream();
     site = null;
-    stream?.close();
+  });
+  site.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) closeStream();
   });
   site.loadURL(SITE);
 }
@@ -81,18 +88,18 @@ function start() {
 // ---------- transmitir a tela ----------
 // O Windows não tem um seletor pronto para o Electron: o app mostra o dele (telas e janelas, com miniatura).
 async function shareScreen(request, callback) {
+  if (!site || request.frame !== site.webContents.mainFrame || !fromSite(request.frame.url)) return callback({});
   let streams = null; // null = cancelado
   try {
     const sources = await desktopCapturer.getSources({ types: ["screen", "window"], thumbnailSize: { width: 320, height: 180 } });
     const id = await pick(sources);
     const video = sources.find((source) => source.id === id);
-    // shortcut: "loopback" leva todo o som do computador, até a voz da outra pessoa na chamada (ela pode ouvir eco);
-    // trocar pelo "sem o próprio app" quando o Electron oferecer.
+    // O renderer pede restrictOwnAudio: o loopback do Windows exclui o áudio do próprio app.
     if (video) streams = request.audioRequested && process.platform === "win32" ? { video, audio: "loopback" } : { video };
   } catch (error) {
     console.error("Transmissão:", error);
   }
-  callback(streams);
+  callback(streams || {});
 }
 
 function pick(sources) {
@@ -112,47 +119,118 @@ function pick(sources) {
 }
 
 // ---------- Netflix e HBO Max (Batata Watch Party) ----------
-// Uma janela com a conta de cada um: os cookies ficam neste computador e nenhuma senha passa pelo Potato.
+// Um WebContentsView dentro do palco: o chat continua ao lado, sem iframe e sem janela separada.
 // Um título específico (/watch/…) troca a página; a página inicial não tira a pessoa de onde ela está.
 async function openStream(url) {
-  if (!streamUrl(url)) return;
+  if (!streamUrl(url) || !site) return;
+  const request = ++streamRequest;
   await widevine;
+  if (request !== streamRequest || !site) return;
+  streamDismissed = false;
   if (!stream) {
-    stream = new BrowserWindow({
-      width: 1280,
-      height: 760,
-      icon: ICON,
-      backgroundColor: "#000000",
-      autoHideMenuBar: true,
-      webPreferences: { preload: path.join(__dirname, "preload-stream.js"), autoplayPolicy: "no-user-gesture-required" }
+    stream = new WebContentsView({
+      webPreferences: { preload: path.join(__dirname, "preload-stream.js"), autoplayPolicy: "no-user-gesture-required", partition: "persist:potato-stream" }
     });
+    stream.setBackgroundColor("#000000");
+    stream.setVisible(false);
+    site.contentView.addChildView(stream);
     stream.webContents.setUserAgent(CHROME_UA);
+    stream.webContents.setWindowOpenHandler(({ url }) => {
+      if (streamUrl(url)) stream.webContents.loadURL(url).catch(console.error);
+      else openOutside(url);
+      return { action: "deny" };
+    });
+    const protectNavigation = (event, target) => {
+      if (streamUrl(target)) return;
+      event.preventDefault();
+      openOutside(target);
+    };
+    stream.webContents.on("will-navigate", protectNavigation);
+    stream.webContents.on("will-redirect", protectNavigation);
     // O papel do addDocumentStartJavaScript do Android: o script de sincronia entra em cada página dos serviços.
     stream.webContents.on("dom-ready", () => {
       if (streamUrl(stream.webContents.getURL())) stream.webContents.executeJavaScript(SYNC).catch(() => {});
     });
-    stream.on("closed", () => { stream = null; });
   }
   const current = stream.webContents.getURL();
   const wanted = titleId(url);
-  if (!current || new URL(current).host !== new URL(url).host || (wanted && wanted !== titleId(current))) stream.loadURL(url);
-  if (stream.isMinimized()) stream.restore();
-  stream.show();
-  stream.focus();
+  if (!current || new URL(current).host !== new URL(url).host || (wanted && wanted !== titleId(current))) stream.webContents.loadURL(url).catch(console.error);
+  stream.webContents.setAudioMuted(false);
+  site.webContents.send("potato-stream-visible", true);
+  layoutStream();
 }
+
+function layoutStream() {
+  if (!stream || !site) return;
+  if (!streamBounds) return stream.setVisible(false);
+  const zoom = site.webContents.getZoomFactor();
+  const [width, height] = site.getContentSize();
+  const x = Math.max(0, Math.round(streamBounds.x * zoom));
+  const y = Math.max(0, Math.round(streamBounds.y * zoom));
+  const w = Math.min(width - x, Math.round(streamBounds.width * zoom));
+  const h = Math.min(height - y, Math.round(streamBounds.height * zoom));
+  if (w <= 0 || h <= 0) return stream.setVisible(false);
+  stream.setBounds({ x, y, width: w, height: h });
+  stream.setVisible(true);
+}
+
+function closeStream() {
+  ++streamRequest;
+  streamBounds = null;
+  if (stream) {
+    if (site && !site.isDestroyed()) site.contentView.removeChildView(stream);
+    stream.webContents.close();
+    stream = null;
+  }
+  if (site && !site.isDestroyed()) site.webContents.send("potato-stream-visible", false);
+}
+
+function trustedSite(event) {
+  return event.sender === site?.webContents && event.senderFrame === site.webContents.mainFrame && fromSite(event.senderFrame.url);
+}
+
+ipcMain.on("potato-stream-bounds", (event, bounds) => {
+  if (!trustedSite(event)) return;
+  streamBounds = bounds && ["x", "y", "width", "height"].every(key => Number.isFinite(bounds[key]) && bounds[key] >= 0) ? bounds : null;
+  layoutStream();
+});
+
+ipcMain.on("potato-stream-control", (event, action) => {
+  if (!trustedSite(event) || !stream) return;
+  if (action === "close") { streamDismissed = true; closeStream(); }
+  if (action === "reload") stream.webContents.reload();
+  if (action === "back" && stream.webContents.navigationHistory.canGoBack()) stream.webContents.navigationHistory.goBack();
+});
 
 // O site manda abrir o serviço e o estado da sala (o mesmo window.PotatoAndroid.postMessage do Android).
 ipcMain.on("potato-site", (event, raw) => {
-  if (event.sender !== site?.webContents || !fromSite(event.senderFrame?.url)) return;
+  if (!trustedSite(event) || typeof raw !== "string" || raw.length > 16000) return;
   let message;
   try {
     message = JSON.parse(raw);
   } catch {
     return;
   }
-  if (message.type === "stream-open") openStream(String(message.url || ""));
-  if (message.type === "stream-state" && stream) {
-    stream.webContents.executeJavaScript(`window.__potatoRoom && window.__potatoRoom(${JSON.stringify(JSON.stringify(message.room ?? null))})`).catch(() => {});
+  if (!message || typeof message !== "object") return;
+  if (message.type === "stream-open") openStream(String(message.url || "")).catch(console.error);
+  if (message.type === "stream-state") {
+    const previous = streamRoom;
+    streamRoom = message.room;
+    const room = streamRoom;
+    const service = room?.now?.source;
+    if (room?.visible === false) {
+      // Sair da sala para o vídeo somente aqui, sem enviar um pause para a outra pessoa.
+      closeStream();
+      streamDismissed = false;
+      return;
+    }
+    if ((room?.now && !["netflix", "max"].includes(service)) || (!room?.now && !["netflix", "max"].includes(room?.choosing))) {
+      closeStream();
+      streamDismissed = false;
+      return;
+    }
+    if (!stream && !streamDismissed && streamUrl(room?.now?.url) && (previous?.visible === false || previous?.now?.uid !== room.now.uid)) openStream(room.now.url).catch(console.error);
+    if (stream) stream.webContents.executeJavaScript(`window.__potatoRoom && window.__potatoRoom(${JSON.stringify(JSON.stringify(room ?? null))})`).catch(() => {});
   }
 });
 
