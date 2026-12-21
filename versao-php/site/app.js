@@ -5873,16 +5873,24 @@ function paintRooms() {
     row.append(avatar, text, badge);
     return row;
   });
-  // Rodapé: criar grupo e adicionar pessoa (convite).
+  // Rodapé: criar grupo e adicionar pessoa, no mesmo estilo dos itens do menu (chip de ícone + rótulo).
   const actions = el("div", "room-actions");
-  const newGroup = el("button", "room-action", "＋ Criar grupo");
-  newGroup.type = "button";
-  newGroup.dataset.newGroup = "1";
-  const addPerson = el("button", "room-action", "＋ Adicionar pessoa");
-  addPerson.type = "button";
-  addPerson.dataset.addPerson = "1";
-  actions.append(newGroup, addPerson);
+  actions.append(roomAction("newGroup", "users", "Criar grupo"), roomAction("addPerson", "user-plus", "Adicionar pessoa"));
   peopleEl.replaceChildren(...rows, actions);
+}
+
+// Um botão do rodapé da lista (criar grupo / adicionar pessoa): chip de ícone com um "+" e o rótulo.
+function roomAction(dataKey, iconName, label) {
+  const button = el("button", "side-link room-action");
+  button.type = "button";
+  button.dataset[dataKey] = "1";
+  const chip = el("span", "side-icon room-action-icon");
+  chip.append(icon(iconName));
+  chip.append(el("i", "room-action-plus"));
+  const textWrap = el("span", "side-text");
+  textWrap.append(el("strong", "", label));
+  button.append(chip, textWrap);
+  return button;
 }
 
 // A inicial do nome do grupo, para a foto redonda.
@@ -6076,14 +6084,16 @@ function openCreateGroup() {
   groupOverlay((card, close) => {
     card.append(el("h3", "", "Novo grupo"));
 
-    // Nome + foto (a foto é opcional; vai junto assim que o grupo nasce).
+    // Nome + foto (a foto é opcional; vai junto assim que o grupo nasce). O círculo é clicável (ícone de câmera).
     let photo = null;
     const top = el("div", "group-create-top");
-    const face = el("span", "avatar big group-avatar", "#");
-    const photoBtn = el("button", "group-photo-edit", "Adicionar foto");
+    const photoBtn = el("button", "group-photo-btn");
     photoBtn.type = "button";
-    const photoWrap = el("div", "group-photo");
-    photoWrap.append(face, photoBtn);
+    photoBtn.title = "Escolher a foto do grupo";
+    const face = el("span", "avatar big group-avatar", "#");
+    const cam = el("span", "group-photo-cam");
+    cam.append(icon("camera"));
+    photoBtn.append(face, cam);
     const nameField = el("input", "field-input");
     nameField.type = "text";
     nameField.maxLength = 48;
@@ -6097,12 +6107,12 @@ function openCreateGroup() {
       input.addEventListener("change", async () => {
         const [file] = input.files;
         if (!file) return;
-        try { photo = await squarePhoto(file); photoBtn.textContent = "Trocar foto"; refreshFace(); }
+        try { photo = await squarePhoto(file); refreshFace(); }
         catch (error) { toast(error.message || "Não deu para usar essa imagem.", "error"); }
       });
       input.click();
     });
-    top.append(photoWrap, nameField);
+    top.append(photoBtn, nameField);
     card.append(top);
 
     // Escolher quem entra, com contador.
@@ -6189,16 +6199,21 @@ function openGroupInfo() {
   const iAmOwner = entry.owner === me;
   groupOverlay((card, close) => {
     const head = el("div", "group-head");
-    const face = el("span", "avatar big");
-    paintGroupAvatar(face, entry);
     if (iAmOwner) {
-      const editPhoto = el("button", "group-photo-edit", "Trocar foto");
-      editPhoto.type = "button";
-      editPhoto.addEventListener("click", () => pickGroupPhoto(close));
-      const photoWrap = el("div", "group-photo");
-      photoWrap.append(face, editPhoto);
-      head.append(photoWrap);
+      // O círculo é um botão: tocar troca a foto (ícone de câmera em cima).
+      const photoBtn = el("button", "group-photo-btn");
+      photoBtn.type = "button";
+      photoBtn.title = "Trocar a foto do grupo";
+      const face = el("span", "avatar big");
+      paintGroupAvatar(face, entry);
+      const cam = el("span", "group-photo-cam");
+      cam.append(icon("camera"));
+      photoBtn.append(face, cam);
+      photoBtn.addEventListener("click", () => pickGroupPhoto(close));
+      head.append(photoBtn);
     } else {
+      const face = el("span", "avatar big");
+      paintGroupAvatar(face, entry);
       head.append(face);
     }
     head.append(el("h3", "", entry.title || "Grupo"));

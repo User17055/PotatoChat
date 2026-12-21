@@ -3090,12 +3090,20 @@ button.w-row { padding: 0; border: 0; background: none; text-align: left; text-d
 .avatar.small { width: 30px; height: 30px; font-size: 12px; }
 .avatar.small::after { display: none; }
 /* Foto do grupo: cor própria e sem o pontinho de online. */
-.group-avatar { background: linear-gradient(140deg, var(--accent-2, #8a7) , var(--accent-3, #58a)); color: #fff; }
+/* Foto do grupo: inicial sobre um degradê próprio; com imagem, a imagem cobre tudo (a inline background-image vence). */
+.group-avatar { background-image: linear-gradient(140deg, var(--accent-2, #8a7), var(--accent-3, #58a)); background-color: color-mix(in srgb, var(--accent) 30%, var(--surface-2)); color: #fff; }
+.group-avatar.has-photo { color: transparent; }
 .group-avatar::after { display: none; }
 /* Rodapé da lista de conversas: criar grupo e adicionar pessoa. */
-.room-actions { display: grid; gap: 4px; margin-top: 8px; }
-.room-action { width: 100%; border: 0; background: transparent; color: var(--accent); text-align: left; padding: 8px 10px; border-radius: 12px; font: inherit; font-weight: 600; cursor: pointer; transition: background .2s; }
-.room-action:hover { background: var(--surface-2); }
+.room-actions { display: grid; gap: 4px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+/* Mesmo visual dos itens do menu; o chip do ícone ganha um "+" no canto. */
+.room-action.side-link { cursor: pointer; }
+.room-action-icon { position: relative; background: color-mix(in srgb, var(--accent) 16%, var(--surface-2)); color: var(--accent); }
+.room-action-plus { position: absolute; right: -3px; bottom: -3px; width: 15px; height: 15px; border-radius: 50%; background: var(--accent); border: 2px solid var(--surface); }
+.room-action-plus::before, .room-action-plus::after { content: ""; position: absolute; left: 50%; top: 50%; translate: -50% -50%; background: var(--accent-ink, #1a1a1a); }
+.room-action-plus::before { width: 7px; height: 2px; }
+.room-action-plus::after { width: 2px; height: 7px; }
+.room-action:hover .room-action-icon { background: color-mix(in srgb, var(--accent) 28%, var(--surface-2)); }
 /* Telas de grupo montadas pelo app.js. */
 .group-card { max-width: 420px; width: min(92vw, 420px); display: flex; flex-direction: column; gap: 12px; text-align: left; }
 .group-card .field-input { width: 100%; }
@@ -3113,9 +3121,12 @@ button.w-row { padding: 0; border: 0; background: none; text-align: left; text-d
 /* Grupo não usa o gorro de Natal (a foto tem inicial/imagem própria). */
 .group-avatar::before { display: none !important; }
 /* Foto do grupo (painel e criação). */
-.group-photo { position: relative; display: inline-grid; justify-items: center; gap: 6px; }
-.group-photo-edit { border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; padding: 2px 6px; border-radius: 8px; }
-.group-photo-edit:hover { background: var(--surface-2); }
+/* Círculo da foto do grupo como botão, com um selo de câmera no canto. */
+.group-photo-btn { position: relative; border: 0; background: transparent; padding: 0; cursor: pointer; border-radius: 50%; flex: none; }
+.group-photo-btn .avatar.big { display: grid; }
+.group-photo-cam { position: absolute; right: -2px; bottom: -2px; width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--accent-ink, #1a1a1a); display: grid; place-items: center; border: 2px solid var(--surface); box-shadow: 0 2px 8px #0004; }
+.group-photo-cam .icon { width: 15px; height: 15px; }
+.group-photo-btn:hover .group-photo-cam { filter: brightness(1.08); }
 .group-create-top { display: flex; align-items: center; gap: 14px; }
 .group-create-top .field-input { flex: 1; min-width: 0; }
 /* Contato marcado na criação do grupo. */
