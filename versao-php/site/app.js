@@ -3805,7 +3805,6 @@ $("#watch-volume").addEventListener("input", (event) => {
   store.set("localStorage", WATCH_VOLUME_KEY, Number(event.target.value));
   watchPlayer.volume(event.target.value);
 });
-setWatchCaptions(watchCaptions());
 
 // Liga/desliga as mensagens que aparecem sobre o vídeo (deixa o vídeo liso); a escolha fica salva.
 function setWatchCaptions(on) {
@@ -5110,6 +5109,7 @@ let watchView = false;
 // (abrem o serviço; a sala segue o que for escolhido lá).
 let watchScreen = "home";
 const watchPanel = $("#watch-panel");
+setWatchCaptions(watchCaptions()); // depois de watchPanel existir (a função o usa)
 const watchButton = $("#watch-button");
 const watchStage = $("#watch-stage");
 // updatedAt no futuro = contagem para o play: até lá, parado no mesmo segundo.
