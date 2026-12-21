@@ -3096,10 +3096,10 @@ button.w-row { padding: 0; border: 0; background: none; text-align: left; text-d
 .group-avatar::after { display: none; }
 /* "Conversas" com o "+" à direita (abre o menu de nova conversa/grupo). */
 .room-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.new-chat { flex: none; width: 28px; height: 28px; border: 0; border-radius: 50%; display: grid; place-items: center; cursor: pointer; background: color-mix(in srgb, var(--accent) 18%, var(--surface-2)); color: var(--accent); transition: background .2s, scale .15s; }
-.new-chat:hover { background: color-mix(in srgb, var(--accent) 30%, var(--surface-2)); }
-.new-chat:active { scale: .92; }
-.new-chat .icon { width: 17px; height: 17px; }
+.new-chat { flex: none; width: 34px; height: 34px; border: 0; background: transparent; display: grid; place-items: center; cursor: pointer; color: var(--accent); transition: color .2s, scale .15s; }
+.new-chat:hover { color: color-mix(in srgb, var(--accent) 70%, var(--ink)); }
+.new-chat:active { scale: .9; }
+.new-chat .icon { width: 26px; height: 26px; }
 /* Menu do "+": opções grandes (ícone + título + explicação). */
 .add-menu { max-width: 380px; width: min(92vw, 380px); display: flex; flex-direction: column; gap: 10px; text-align: left; }
 .add-menu-option { display: flex; align-items: center; gap: 12px; width: 100%; border: 0; background: var(--surface-2); color: inherit; text-align: left; padding: 12px 14px; border-radius: 14px; cursor: pointer; transition: background .2s; }
