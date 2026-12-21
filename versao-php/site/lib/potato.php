@@ -10,13 +10,15 @@ const SESSION_DAYS = 365;
 const INVITE_DAYS = 7;
 const INVITES_PER_DAY = 20;
 const INVITE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+// Grupos (conversa com mais de duas pessoas, tipo Discord). GROUP_MAX inclui quem criou.
+const GROUP_MAX = 50;
 const PAGE_SIZE = 60;
 // Pesquisa na conversa: quantos resultados vêm por vez.
 const SEARCH_PAGE = 30;
 const REACTIONS = ['❤️', '😂', '😮', '😢', '👍', '🔥'];
 const MAX_BODY = 1000000;
 const EVENT_KEEP_MS = 120000;
-const SCHEMA_VERSION = '10';
+const SCHEMA_VERSION = '11';
 const MIN_PASSWORD = 4;
 const AVATAR_MAX = 400000;
 // GIF animado vai sem recortar (o recorte tiraria a animação): limite maior, que ainda cabe numa requisição.
@@ -278,14 +280,24 @@ function schema(): array
   " . implode(",\n  ", event_columns()) . ",
   KEY event_at (at)
 ) $table",
-        // Conversas (de duas pessoas, a e b em ordem) e até onde cada um leu em cada uma.
+        // Conversas. DM (kind='dm'): duas pessoas, a e b em ordem. Grupo (kind='group'): a='', b=id (para o par continuar
+        // único), title é o nome e owner quem criou; os membros ficam em room_members.
         'CREATE TABLE IF NOT EXISTS ' . t('rooms') . " (
   id VARCHAR(16) $ascii NOT NULL PRIMARY KEY,
   a VARCHAR(64) $exact NOT NULL,
   b VARCHAR(64) $exact NOT NULL,
   created_at VARCHAR(32) $ascii NOT NULL,
+  " . implode(",\n  ", room_columns()) . ",
   UNIQUE KEY room_pair (a, b),
   KEY room_b (b)
+) $table",
+        // Quem está em cada grupo.
+        'CREATE TABLE IF NOT EXISTS ' . t('room_members') . " (
+  room VARCHAR(16) $ascii NOT NULL,
+  name VARCHAR(64) $exact NOT NULL,
+  added_at VARCHAR(32) $ascii NOT NULL,
+  PRIMARY KEY (room, name),
+  KEY member_name (name)
 ) $table",
         'CREATE TABLE IF NOT EXISTS ' . t('reads') . " (
   room VARCHAR(16) $ascii NOT NULL,
@@ -301,6 +313,7 @@ function schema(): array
   created_at BIGINT NOT NULL,
   used_by VARCHAR(64) $exact NULL,
   used_at BIGINT NULL,
+  " . implode(",\n  ", invite_columns()) . ",
   KEY invite_owner (owner, created_at)
 ) $table",
         'CREATE TABLE IF NOT EXISTS ' . t('gone') . " (
@@ -380,8 +393,26 @@ function read_columns(): array
     return ['got_id' => 'got_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL'];
 }
 
-// A conversa do evento (vazio = de todos): só as duas pessoas dela recebem.
+// A conversa do evento (vazio = de todos): só quem participa dela recebe.
 function event_columns(): array
+{
+    return ['room' => 'room VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NULL'];
+}
+
+// Colunas de grupo nas conversas (kind='dm' nas conversas antigas, que são todas DMs).
+function room_columns(): array
+{
+    $ascii = 'CHARACTER SET ascii COLLATE ascii_bin';
+    $exact = 'CHARACTER SET utf8mb4 COLLATE utf8mb4_bin';
+    return [
+        'kind' => "kind VARCHAR(8) $ascii NOT NULL DEFAULT 'dm'",
+        'title' => "title VARCHAR(64) $exact NULL",
+        'owner' => "owner VARCHAR(64) $exact NULL",
+    ];
+}
+
+// Convite de grupo: a sala para onde o link leva (vazio = convite de DM, como antes).
+function invite_columns(): array
 {
     return ['room' => 'room VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NULL'];
 }
@@ -408,7 +439,7 @@ function migrate(PDO $pdo): void
             // Banco vazio: a tabela settings ainda não existe.
         }
         foreach (schema() as $sql) $pdo->exec($sql);
-        foreach (['users' => user_columns(), 'messages' => message_columns(), 'events' => event_columns(), 'reads' => read_columns()] as $table => $wanted) {
+        foreach (['users' => user_columns(), 'messages' => message_columns(), 'events' => event_columns(), 'reads' => read_columns(), 'rooms' => room_columns(), 'invites' => invite_columns()] as $table => $wanted) {
             $columns = $pdo->query('SHOW COLUMNS FROM ' . t($table))->fetchAll(PDO::FETCH_COLUMN);
             $missing = array_diff_key($wanted, array_flip($columns));
             if (!$missing) continue;
@@ -577,7 +608,8 @@ function welcome(string $code = ''): array
     $result = ['open' => max(0, 2 - count($ready))];
     if ($code !== '') {
         $invite = find_invite($code);
-        $result['invite'] = $invite ? ['from' => $invite['owner']] : false;
+        $group = $invite && str($invite['room'] ?? '') !== '' ? find_room(str($invite['room'])) : null;
+        $result['invite'] = $invite ? ['from' => $invite['owner'], 'group' => $group && is_group($group) ? ($group['title'] ?? null) : null] : false;
     }
     return $result;
 }
@@ -670,13 +702,33 @@ function find_room(string $id): ?array
     return $known[$id];
 }
 
-function room_member(?array $room, string $name): bool
+// É um grupo (mais de duas pessoas)? As conversas antigas não têm a coluna kind: tratadas como DM.
+function is_group(?array $room): bool
 {
-    return $room !== null && ($room['a'] === $name || $room['b'] === $name);
+    return ($room['kind'] ?? 'dm') === 'group';
 }
 
+// Os nomes de quem participa da conversa. DM: as duas (a, b). Grupo: os membros.
+function room_people(?array $room): array
+{
+    if (!$room) return [];
+    if (is_group($room)) {
+        return query('SELECT name FROM ' . t('room_members') . ' WHERE room = ?', [$room['id']])->fetchAll(PDO::FETCH_COLUMN);
+    }
+    return [$room['a'], $room['b']];
+}
+
+function room_member(?array $room, string $name): bool
+{
+    if ($room === null) return false;
+    if (!is_group($room)) return $room['a'] === $name || $room['b'] === $name;
+    return in_array($name, room_people($room), true);
+}
+
+// A outra pessoa de uma DM. Num grupo não há um "outro" só: devolve vazio (quem chama trata o grupo à parte).
 function room_peer(array $room, string $name): string
 {
+    if (is_group($room)) return '';
     return $room['a'] === $name ? $room['b'] : $room['a'];
 }
 
@@ -693,7 +745,10 @@ function room_between(string $x, string $y): array
 
 function rooms_of(string $name): array
 {
-    return query('SELECT * FROM ' . t('rooms') . ' WHERE a = ? OR b = ?', [$name, $name])->fetchAll();
+    return query(
+        'SELECT * FROM ' . t('rooms') . ' WHERE a = ? OR b = ? OR id IN (SELECT room FROM ' . t('room_members') . ' WHERE name = ?)',
+        [$name, $name, $name]
+    )->fetchAll();
 }
 
 function couple_room(): ?array
@@ -735,12 +790,32 @@ function pick_room(string $name, string $requested): ?array
     }
     $couple = couple_room();
     if (room_member($couple, $name)) return $couple;
-    $room = query('SELECT r.* FROM ' . t('rooms') . ' r WHERE r.a = ? OR r.b = ? ORDER BY (SELECT MAX(m.n) FROM ' . t('messages') . ' m WHERE m.room = r.id) DESC, r.created_at DESC LIMIT 1', [$name, $name])->fetch();
+    $room = query('SELECT r.* FROM ' . t('rooms') . ' r WHERE r.a = ? OR r.b = ? OR r.id IN (SELECT room FROM ' . t('room_members') . ' WHERE name = ?) ORDER BY (SELECT MAX(m.n) FROM ' . t('messages') . ' m WHERE m.room = r.id) DESC, r.created_at DESC LIMIT 1', [$name, $name, $name])->fetch();
     return $room ?: null;
 }
 
-// As conversas de alguém (os contatos), das mais recentes para as mais antigas: com quem, a última mensagem e quantas
-// ainda não leu.
+// Os membros de um grupo com a foto de cada um (para a lista e o cabeçalho). Vazio numa DM.
+function group_members(?array $room): array
+{
+    if (!is_group($room)) return [];
+    return array_map(fn($n) => ['name' => $n, 'avatar' => avatar_url(find_account($n)['avatar_key'] ?? null)], room_people($room));
+}
+
+// O que descreve a conversa na lista e no cabeçalho: numa DM, quem é a outra pessoa; num grupo, o nome, o dono e os membros.
+function room_meta(array $room, string $name): array
+{
+    $group = is_group($room);
+    return [
+        'group' => $group,
+        'peer' => $group ? null : room_peer($room, $name),
+        'title' => $group ? ($room['title'] ?? null) : null,
+        'owner' => $group ? ($room['owner'] ?? null) : null,
+        'members' => $group ? group_members($room) : null,
+    ];
+}
+
+// As conversas de alguém (os contatos e os grupos), das mais recentes para as mais antigas: com quem/qual grupo, a última
+// mensagem e quantas ainda não leu.
 function room_list(string $name): array
 {
     $couple = couple_room();
@@ -748,8 +823,8 @@ function room_list(string $name): array
     foreach (rooms_of($name) as $room) {
         $last = query('SELECT * FROM ' . t('messages') . ' WHERE room = ? ORDER BY n DESC LIMIT 1', [$room['id']])->fetch();
         $unread = (int) query('SELECT COUNT(*) FROM ' . t('messages') . ' WHERE room = ? AND n > ? AND sender <> ? AND deleted = 0', [$room['id'], read_upto($room['id'], $name), $name])->fetchColumn();
-        $list[] = [
-            'id' => $room['id'], 'peer' => room_peer($room, $name), 'couple' => $couple !== null && $couple['id'] === $room['id'], 'since' => $room['created_at'],
+        $list[] = room_meta($room, $name) + [
+            'id' => $room['id'], 'couple' => $couple !== null && $couple['id'] === $room['id'], 'since' => $room['created_at'],
             'last' => $last ? ['id' => $last['id'], 'sender' => $last['sender'], 'text' => $last['deleted'] ? '' : preview_text($last), 'at' => $last['created_at'], 'deleted' => (bool) $last['deleted']] : null,
             'unread' => $unread,
         ];
@@ -767,9 +842,21 @@ function find_invite(string $text): ?array
     return find_account($invite['owner']) ? $invite : null;
 }
 
-// Quem convidou e quem chegou viram contatos (a conversa dos dois). Os dois ficam sabendo na hora.
+// Quem abriu o link entra: numa DM, vira contato de quem convidou (link vale uma vez); num grupo, entra no grupo (o link
+// do grupo vale várias vezes, até vencer). Quem já estava na conversa fica sabendo na hora.
 function use_invite(array $invite, string $name): array
 {
+    $roomId = str($invite['room'] ?? '');
+    if ($roomId !== '') {
+        $room = find_room($roomId);
+        if ($room && is_group($room)) {
+            if (!room_member($room, $name) && count(room_people($room)) < GROUP_MAX) {
+                add_group_member($roomId, $name);
+            }
+            emit('rooms', ['room' => $roomId], 'all', null, null, $roomId);
+            return $room;
+        }
+    }
     query('UPDATE ' . t('invites') . ' SET used_by = ?, used_at = ? WHERE code = ?', [$name, now_ms(), $invite['code']]);
     $room = room_between(find_account($invite['owner'])['name'], $name);
     emit('rooms', ['room' => $room['id']], 'all', null, null, $room['id']);
@@ -780,19 +867,100 @@ function invite_act(array $me, array $body): array
 {
     $op = str($body['op'] ?? '');
     if ($op === 'create') {
+        // Com room: link do grupo (quem já está nele pode gerar). Sem room: convite de contato, como sempre.
+        $roomId = str($body['room'] ?? '');
+        if ($roomId !== '') {
+            $room = pick_room($me['name'], $roomId);
+            if (!$room || !is_group($room)) return ['ok' => false, 'error' => 'Grupo não encontrado.'];
+        }
         $today = (int) query('SELECT COUNT(*) FROM ' . t('invites') . ' WHERE owner = ? AND created_at > ?', [$me['name'], now_ms() - DAY_MS])->fetchColumn();
         if ($today >= INVITES_PER_DAY) return ['ok' => false, 'error' => 'Muitos convites hoje. Tente de novo amanhã.'];
         $code = '';
         for ($i = 0; $i < 10; $i++) $code .= INVITE_ALPHABET[random_int(0, strlen(INVITE_ALPHABET) - 1)];
-        query('INSERT INTO ' . t('invites') . ' (code, owner, created_at) VALUES (?, ?, ?)', [$code, $me['name'], now_ms()]);
-        return ['ok' => true, 'code' => $code, 'days' => INVITE_DAYS];
+        query('INSERT INTO ' . t('invites') . ' (code, owner, created_at, room) VALUES (?, ?, ?, ?)', [$code, $me['name'], now_ms(), $roomId ?: null]);
+        return ['ok' => true, 'code' => $code, 'days' => INVITE_DAYS, 'room' => $roomId ?: null];
     }
     if ($op === 'accept') {
         $invite = find_invite(str($body['code'] ?? ''));
         if (!$invite) return ['ok' => false, 'error' => 'Esse convite não vale mais (já foi usado ou passou de ' . INVITE_DAYS . ' dias). Peça outro.'];
-        if (same_name($invite['owner'], $me['name'])) return ['ok' => false, 'error' => 'Esse convite é seu: mande para quem você quer adicionar.'];
+        // Convite de grupo pode ser aceito por quem já usa; o de contato, não pelo próprio dono.
+        if (str($invite['room'] ?? '') === '' && same_name($invite['owner'], $me['name'])) return ['ok' => false, 'error' => 'Esse convite é seu: mande para quem você quer adicionar.'];
         $room = use_invite($invite, $me['name']);
-        return ['ok' => true, 'room' => $room['id'], 'peer' => room_peer($room, $me['name'])];
+        return ['ok' => true, 'room' => $room['id']] + room_meta($room, $me['name']);
+    }
+    return ['ok' => false, 'error' => 'Ação desconhecida.'];
+}
+
+function add_group_member(string $room, string $name): void
+{
+    query('INSERT IGNORE INTO ' . t('room_members') . ' (room, name, added_at) VALUES (?, ?, ?)', [$room, $name, iso()]);
+}
+
+// Grupos (conversa com N pessoas, tipo Discord): criar, renomear, adicionar/remover contato, sair. O link do grupo sai
+// pelo convite (invite_act com room). Só o dono renomeia e remove; qualquer membro adiciona um contato ou sai.
+function group_act(array $me, array $body): array
+{
+    $op = str($body['op'] ?? '');
+    $name = $me['name'];
+
+    if ($op === 'create') {
+        $title = text_slice(text_trim(str($body['title'] ?? '')), 48);
+        if (text_length($title) < 1) return ['ok' => false, 'error' => 'Dê um nome ao grupo.'];
+        $members = [$name];
+        foreach (is_array($body['members'] ?? null) ? $body['members'] : [] as $m) {
+            $account = find_account(str($m));
+            if ($account && !in_array($account['name'], $members, true)) $members[] = $account['name'];
+        }
+        if (count($members) > GROUP_MAX) return ['ok' => false, 'error' => 'Grupo grande demais (máximo de ' . GROUP_MAX . ' pessoas).'];
+        $id = room_id();
+        query('INSERT INTO ' . t('rooms') . ' (id, a, b, created_at, kind, title, owner) VALUES (?, ?, ?, ?, ?, ?, ?)', [$id, '', $id, iso(), 'group', $title, $name]);
+        foreach ($members as $m) add_group_member($id, $m);
+        emit('rooms', ['room' => $id], 'all', null, null, $id);
+        return ['ok' => true, 'room' => $id];
+    }
+
+    // As outras ações valem no grupo que estava aberto quando foram feitas.
+    $room = $me['room'];
+    if (!$room || !is_group($room) || !room_member($room, $name)) return ['ok' => false, 'error' => 'Esse grupo não existe.'];
+    $id = $room['id'];
+    $owner = same_name($room['owner'] ?? '', $name);
+
+    switch ($op) {
+        case 'rename':
+            if (!$owner) return ['ok' => false, 'error' => 'Só quem criou o grupo pode mudar o nome.'];
+            $title = text_slice(text_trim(str($body['title'] ?? '')), 48);
+            if (text_length($title) < 1) return ['ok' => false, 'error' => 'Dê um nome ao grupo.'];
+            query('UPDATE ' . t('rooms') . ' SET title = ? WHERE id = ?', [$title, $id]);
+            emit('rooms', ['room' => $id], 'all', null, null, $id);
+            return ['ok' => true];
+
+        case 'add':
+            if (count(room_people($room)) >= GROUP_MAX) return ['ok' => false, 'error' => 'O grupo está cheio.'];
+            $account = find_account(str($body['name'] ?? ''));
+            if (!$account) return ['ok' => false, 'error' => 'Essa pessoa não usa o Potato Chat.'];
+            if (room_member($room, $account['name'])) return ['ok' => false, 'error' => 'Essa pessoa já está no grupo.'];
+            add_group_member($id, $account['name']);
+            emit('rooms', ['room' => $id], 'all', null, null, $id);
+            return ['ok' => true];
+
+        case 'remove':
+            if (!$owner) return ['ok' => false, 'error' => 'Só quem criou o grupo pode remover alguém.'];
+            $who = find_account(str($body['name'] ?? ''))['name'] ?? '';
+            if ($who === '' || same_name($who, $name) || !room_member($room, $who)) return ['ok' => false, 'error' => 'Essa pessoa não está no grupo.'];
+            query('DELETE FROM ' . t('room_members') . ' WHERE room = ? AND name = ?', [$id, $who]);
+            emit('rooms', ['room' => $id], 'all', null, null, $id);
+            // Quem saiu não recebe eventos da sala: um sinal global faz cada um recarregar a própria lista.
+            // shortcut: ping para todos os conectados; refina (evento por pessoa) se ficar barulhento.
+            emit('rooms');
+            return ['ok' => true];
+
+        case 'leave':
+            query('DELETE FROM ' . t('room_members') . ' WHERE room = ? AND name = ?', [$id, $name]);
+            // Grupo sem ninguém some. Se o dono sai, o grupo segue sem dono (ninguém renomeia/remove, mas a conversa continua).
+            if (!room_people($room)) query('DELETE FROM ' . t('rooms') . ' WHERE id = ?', [$id]);
+            emit('rooms', ['room' => $id], 'all', null, null, $id);
+            emit('rooms');
+            return ['ok' => true];
     }
     return ['ok' => false, 'error' => 'Ação desconhecida.'];
 }
@@ -3018,6 +3186,8 @@ function game_act(array $me, array $body): array
     if ($op === 'new') {
         $type = str($body['type'] ?? '');
         if (!$me['room']) return ['ok' => false, 'error' => 'Escolha uma conversa para jogar.'];
+        // Os jogos são de duas pessoas; em grupo, por enquanto não.
+        if (is_group($me['room'])) return ['ok' => false, 'error' => 'Os joguinhos são só nas conversas de duas pessoas por enquanto.'];
         $peer = room_peer($me['room'], $me['name']);
         // Modo +18: o baralho apimentado (verdade18, quem18…), marcado na partida com spicy.
         $spicy = ($body['spicy'] ?? false) === true && in_array($type, SPICY_GAMES, true);
@@ -3331,9 +3501,8 @@ function mark_delivered(string $name): void
 function history(string $me, ?array $room): array
 {
     $id = $room['id'] ?? '';
-    return ($room ? page($id) : ['items' => [], 'hasMore' => false]) + [
+    return ($room ? page($id) : ['items' => [], 'hasMore' => false]) + ($room ? room_meta($room, $me) : ['group' => false, 'peer' => null, 'title' => null, 'owner' => null, 'members' => null]) + [
         'room' => $id,
-        'peer' => $room ? room_peer($room, $me) : null,
         'rooms' => room_list($me),
         'couple' => in_array($me, users(), true) && couple_room() !== null,
         'reads' => (object) ($room ? reads($id) : []),
@@ -3459,7 +3628,8 @@ function people(): array
 function presence(string $name): array
 {
     $names = [$name];
-    foreach (rooms_of($name) as $room) $names[] = room_peer($room, $name);
+    foreach (rooms_of($name) as $room) $names = array_merge($names, room_people($room));
+    $names = array_values(array_unique($names));
     $online = [];
     $active = [];
     foreach (query('SELECT name, client, visible FROM ' . t('clients'))->fetchAll() as $client) {
@@ -3581,6 +3751,10 @@ function act(array $me, string $event, $data)
         // Adicionar pessoas: criar o link de convite ou aceitar o de alguém.
         case 'invite':
             return invite_act($me, $body);
+
+        // Grupos (conversa com N pessoas): criar, renomear, adicionar, remover, sair.
+        case 'group':
+            return group_act($me, $body);
 
         case 'avatar':
             return set_avatar($name, $body['image'] ?? null);
@@ -3864,6 +4038,8 @@ function call_act(array $me, array $body): array
     if ($op === 'start') {
         if (!$me['room']) return ['ok' => false, 'error' => 'Escolha uma conversa para ligar.'];
         $room = $me['room'];
+        // Chamada é 1-para-1 por enquanto; a de grupo chega na próxima fase.
+        if (is_group($room)) return ['ok' => false, 'error' => 'Chamada de grupo ainda não: por enquanto a ligação é só nas conversas de duas pessoas.'];
         $peer = room_peer($room, $name);
         foreach (all_calls() as $open) {
             $people = [];

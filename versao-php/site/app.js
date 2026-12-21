@@ -796,8 +796,10 @@ function renderAll() {
   messagesEl.append(fragment);
   if (!list.length && !waiting.length) {
     const empty = el("div", "empty");
+    const current = rooms.find((entry) => entry.id === room);
     const text = !room ? "Mande o link para a outra pessoa criar a conta dela. A conversa começa aqui."
-      : rooms.find((entry) => entry.id === room)?.couple ? "Nosso chat começa aqui. Manda um oi!" : `A conversa com ${peerName} começa aqui. Manda um oi!`;
+      : current?.group ? `O grupo ${current.title || ""} começa aqui. Manda um oi!`.replace("  ", " ")
+      : current?.couple ? "Nosso chat começa aqui. Manda um oi!" : `A conversa com ${peerName} começa aqui. Manda um oi!`;
     empty.append(potatoArt(), el("span", "", text));
     messagesEl.append(empty);
   }
@@ -822,6 +824,11 @@ function fill(article, message) {
   const row = el("div", "bubble-row");
   const bubble = el("div", "bubble");
   if (!message.deleted && isJumbo(message.text)) bubble.classList.add("jumbo");
+
+  // Em grupo, o nome de quem mandou, no começo de cada sequência de mensagens da mesma pessoa.
+  if (!mine && !message.deleted && currentRoomEntry()?.group && !article.classList.contains("grouped")) {
+    bubble.append(el("div", "bubble-sender", message.sender));
+  }
 
   if (message.replyTo && !message.deleted) {
     const quote = el("button", "reply-quote");
@@ -5805,13 +5812,26 @@ function updatePresence(users) {
   }
   peerWasOnline = peer ? peer.online : null;
 
-  roomTitle.textContent = peer ? peer.name : "Ninguém aqui ainda";
-  peerOpen.classList.toggle("has-peer", Boolean(peer));
-  peerOpen.tabIndex = peer ? 0 : -1;
-  peerOpen.title = peer ? `Ver o perfil de ${peer.name}` : "";
-  peerOpen.setAttribute("aria-label", peer ? `Ver o perfil de ${peer.name}` : "Ninguém na conversa ainda");
-  paintAvatar(peerAvatar, peerName);
-  peerAvatar.classList.toggle("online", Boolean(peer?.online));
+  const group = currentRoomEntry()?.group ? currentRoomEntry() : null;
+  if (group) {
+    roomTitle.textContent = group.title || "Grupo";
+    peerOpen.classList.add("has-peer");
+    peerOpen.tabIndex = 0;
+    peerOpen.title = "Ver o grupo";
+    peerOpen.setAttribute("aria-label", `Ver o grupo ${group.title || ""}`.trim());
+    peerAvatar.textContent = groupInitial(group.title);
+    peerAvatar.classList.add("group-avatar");
+    peerAvatar.classList.remove("online");
+  } else {
+    roomTitle.textContent = peer ? peer.name : "Ninguém aqui ainda";
+    peerOpen.classList.toggle("has-peer", Boolean(peer));
+    peerOpen.tabIndex = peer ? 0 : -1;
+    peerOpen.title = peer ? `Ver o perfil de ${peer.name}` : "";
+    peerOpen.setAttribute("aria-label", peer ? `Ver o perfil de ${peer.name}` : "Ninguém na conversa ainda");
+    peerAvatar.classList.remove("group-avatar");
+    paintAvatar(peerAvatar, peerName);
+    peerAvatar.classList.toggle("online", Boolean(peer?.online));
+  }
   paintPeerStatus();
 
   // Dá para ligar com a outra pessoa offline (a chamada fica esperando): o botão só avisa.
@@ -5829,18 +5849,26 @@ function updatePresence(users) {
 // (ou como a pessoa está) e quantas não foram lidas. Tocar abre a conversa; embaixo, o Adicionar pessoa.
 function paintRooms() {
   const rows = rooms.map((entry) => {
-    const person = presenceList.find((user) => user.name === entry.peer);
+    const person = entry.group ? null : presenceList.find((user) => user.name === entry.peer);
     const row = el("button", `person${person?.online ? " online" : ""}`);
     row.type = "button";
     row.dataset.room = entry.id;
     row.classList.toggle("active", tab === "chat" && entry.id === room);
     const avatar = el("div", "avatar");
-    paintAvatar(avatar, entry.peer);
-    avatar.classList.toggle("online", Boolean(person?.online));
-    const last = entry.last ? `${entry.last.sender === me ? "Você: " : ""}${entry.last.deleted ? "Mensagem apagada" : entry.last.text || "Mensagem"}` : "";
-    const status = person?.online ? (person.active ? "Ativo agora" : "Online") : last || lastSeenLabel(person?.lastSeen) || "Diga oi!";
+    if (entry.group) {
+      avatar.classList.add("group-avatar");
+      avatar.textContent = groupInitial(entry.title);
+    } else {
+      paintAvatar(avatar, entry.peer);
+      avatar.classList.toggle("online", Boolean(person?.online));
+    }
+    const last = entry.last ? `${entry.last.sender === me ? "Você: " : (entry.group ? `${entry.last.sender}: ` : "")}${entry.last.deleted ? "Mensagem apagada" : entry.last.text || "Mensagem"}` : "";
+    const status = entry.group
+      ? (last || `${(entry.members || []).length} ${(entry.members || []).length === 1 ? "pessoa" : "pessoas"}`)
+      : (person?.online ? (person.active ? "Ativo agora" : "Online") : last || lastSeenLabel(person?.lastSeen) || "Diga oi!");
     const text = el("div", "person-text");
-    text.append(el("strong", "", entry.peer), el("small", "", person?.online && last ? last : status));
+    const name = entry.group ? (entry.title || "Grupo") : entry.peer;
+    text.append(el("strong", "", name), el("small", "", entry.group ? status : (person?.online && last ? last : status)));
     // A aberta conta as que chegaram com você fora dela (no perfil, no Nosso cantinho); as outras, as não lidas.
     const count = entry.id === room ? unreadAway : entry.unread;
     const badge = el("span", `tab-badge${entry.id === room ? " unread-badge" : ""}`, count > 99 ? "99+" : String(count));
@@ -5848,11 +5876,29 @@ function paintRooms() {
     row.append(avatar, text, badge);
     return row;
   });
-  // O Adicionar pessoa (convite) fica escondido: o chat é só do casal. Para mostrar, é só pôr o botão de volta aqui.
-  peopleEl.replaceChildren(...rows);
+  // Rodapé: criar grupo e adicionar pessoa (convite).
+  const actions = el("div", "room-actions");
+  const newGroup = el("button", "room-action", "＋ Criar grupo");
+  newGroup.type = "button";
+  newGroup.dataset.newGroup = "1";
+  const addPerson = el("button", "room-action", "＋ Adicionar pessoa");
+  addPerson.type = "button";
+  addPerson.dataset.addPerson = "1";
+  actions.append(newGroup, addPerson);
+  peopleEl.replaceChildren(...rows, actions);
+}
+
+// A inicial do nome do grupo, para a foto redonda.
+function groupInitial(title) {
+  return (String(title || "").trim().charAt(0) || "#").toUpperCase();
+}
+
+function currentRoomEntry() {
+  return rooms.find((entry) => entry.id === room) || null;
 }
 
 peopleEl.addEventListener("click", (event) => {
+  if (event.target.closest("[data-new-group]")) return openCreateGroup();
   if (event.target.closest("[data-add-person]")) return openAddPerson();
   const row = event.target.closest("[data-room]");
   if (!row) return;
@@ -5887,7 +5933,7 @@ function refreshRooms() {
     rooms = result.rooms;
     paintRooms();
     paintMenuDot();
-    for (const entry of rooms) if (!known.has(entry.id)) toast(`${entry.peer} agora está nas suas conversas`, "ok", "user-plus");
+    for (const entry of rooms) if (!known.has(entry.id)) toast(entry.group ? `Você entrou no grupo ${entry.title || ""}`.trim() : `${entry.peer} agora está nas suas conversas`, "ok", "user-plus");
     // Era a primeira conversa: ela abre.
     if (!room && rooms[0]) openRoom(rooms[0].id);
   });
@@ -5899,7 +5945,7 @@ function refreshRooms() {
 const addSheet = $("#add-person");
 let pendingInvite = "";
 
-function openAddPerson() {
+function openAddPerson(roomId = "") {
   closeDrawer();
   $("#invite-link").value = "";
   $("#invite-code").value = "";
@@ -5909,10 +5955,11 @@ function openAddPerson() {
   sound.play("tap");
   document.addEventListener("keydown", onAddKey, true);
   if (!socket?.connected) return void ($("#invite-state").textContent = "Sem conexão agora. Tente de novo em instantes.");
-  socket.timeout(10000).emit("invite", { op: "create" }, (error, result) => {
+  socket.timeout(10000).emit("invite", { op: "create", room: roomId || undefined }, (error, result) => {
     if (error || !result?.ok) return void ($("#invite-state").textContent = result?.error || "Não deu para criar o link agora.");
     $("#invite-link").value = `${location.origin}${location.pathname}#convite=${result.code}`;
-    $("#invite-state").textContent = `Vale uma vez, por ${result.days} dias.`;
+    // Link do grupo vale várias vezes; o de contato, uma só.
+    $("#invite-state").textContent = roomId ? `Link do grupo: vale por ${result.days} dias.` : `Vale uma vez, por ${result.days} dias.`;
   });
 }
 
@@ -5972,8 +6019,185 @@ function acceptInvite(code) {
     closeAddPerson();
     openRoom(result.room).then((opened) => {
       if (opened) showTab("chat");
-      toast(`Pronto! Agora você e ${result.peer} podem conversar.`, "ok", "user-plus");
+      toast(result.group ? `Pronto! Você entrou no grupo ${result.title || ""}.`.trim() : `Pronto! Agora você e ${result.peer} podem conversar.`, "ok", "user-plus");
     });
+  });
+}
+
+// ---------- grupos ----------
+// Conversa com mais de duas pessoas. A lista e o cabeçalho já mostram o nome e a foto do grupo; aqui ficam as telas de
+// criar o grupo e de ver/mexer nele (membros, adicionar, renomear, remover, sair). O link do grupo reusa o Adicionar
+// pessoa (openAddPerson com a sala).
+
+// Modalzinho montado na hora (sem HTML fixo): o cartão, o fechar no Esc e no clique fora.
+function groupOverlay(build) {
+  const overlay = el("div", "modal group-modal");
+  const card = el("div", "modal-card sheet-card group-card");
+  overlay.append(card);
+  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey, true); };
+  const onKey = (event) => { if (event.key === "Escape") { event.stopPropagation(); close(); } };
+  overlay.addEventListener("click", (event) => { if (event.target === overlay) close(); });
+  document.addEventListener("keydown", onKey, true);
+  build(card, close);
+  document.body.append(overlay);
+  fx.incoming(card);
+  sound.play("tap");
+  return close;
+}
+
+// Meus contatos (as outras pessoas das conversas de duas), para escolher quem entra no grupo.
+function myContacts() {
+  return rooms.filter((entry) => !entry.group && entry.peer).map((entry) => entry.peer);
+}
+
+function openCreateGroup() {
+  closeDrawer();
+  if (!socket?.connected) return toast("Sem conexão agora. Tente de novo em instantes.", "error");
+  const contacts = myContacts();
+  groupOverlay((card, close) => {
+    card.append(el("h3", "", "Novo grupo"));
+    const nameField = el("input", "field-input");
+    nameField.type = "text";
+    nameField.maxLength = 48;
+    nameField.placeholder = "Nome do grupo";
+    card.append(nameField);
+    card.append(el("p", "hint", contacts.length ? "Escolha quem entra (dá para adicionar mais depois):" : "Você ainda não tem contatos. Crie o grupo e convide pelo link depois."));
+    const picks = new Set();
+    const listEl = el("div", "group-pick-list");
+    for (const name of contacts) {
+      const label = el("label", "group-pick");
+      const box = el("input");
+      box.type = "checkbox";
+      box.addEventListener("change", () => box.checked ? picks.add(name) : picks.delete(name));
+      const face = el("span", "avatar small");
+      paintAvatar(face, name);
+      label.append(box, face, el("span", "", name));
+      listEl.append(label);
+    }
+    card.append(listEl);
+    const actions = el("div", "modal-actions");
+    const cancel = el("button", "pill ghost", "Cancelar");
+    cancel.type = "button";
+    cancel.addEventListener("click", close);
+    const create = el("button", "pill", "Criar grupo");
+    create.type = "button";
+    create.addEventListener("click", () => {
+      const title = nameField.value.trim();
+      if (!title) return toast("Dê um nome ao grupo.", "error");
+      create.disabled = true;
+      socket.timeout(10000).emit("group", { op: "create", title, members: [...picks] }, (error, result) => {
+        create.disabled = false;
+        if (error || !result?.ok) { sound.play("error"); return toast(result?.error || "Não deu para criar o grupo agora.", "error"); }
+        close();
+        refreshRooms();
+        openRoom(result.room).then((opened) => { if (opened) showTab("chat"); });
+        toast(`Grupo "${title}" criado!`, "ok", "user-plus");
+      });
+    });
+    actions.append(cancel, create);
+    card.append(actions);
+    nameField.focus();
+  });
+}
+
+// Uma ação de grupo (renomear, adicionar, remover, sair): manda na sala aberta e reabre o painel.
+function groupDo(body, after) {
+  if (!socket?.connected) return toast("Sem conexão agora. Tente de novo em instantes.", "error");
+  socket.timeout(10000).emit("group", { ...body, room }, (error, result) => {
+    if (error || !result?.ok) { sound.play("error"); return toast(result?.error || "Não deu para fazer isso agora.", "error"); }
+    refreshRooms();
+    after?.(result);
+  });
+}
+
+function openGroupInfo() {
+  const entry = currentRoomEntry();
+  if (!entry?.group) return;
+  const iAmOwner = entry.owner === me;
+  groupOverlay((card, close) => {
+    const head = el("div", "group-head");
+    const face = el("span", "avatar big group-avatar", groupInitial(entry.title));
+    head.append(face, el("h3", "", entry.title || "Grupo"));
+    card.append(head);
+    card.append(el("p", "hint", `${(entry.members || []).length} ${(entry.members || []).length === 1 ? "pessoa" : "pessoas"}`));
+
+    const listEl = el("div", "group-pick-list");
+    for (const member of entry.members || []) {
+      const online = presenceList.find((user) => user.name === member.name)?.online;
+      const label = el("div", `group-pick${online ? " online" : ""}`);
+      const mFace = el("span", "avatar small");
+      paintAvatar(mFace, member.name);
+      label.append(mFace, el("span", "", member.name + (member.name === entry.owner ? " · dono" : "") + (member.name === me ? " · você" : "")));
+      if (iAmOwner && member.name !== me) {
+        const kick = el("button", "pill ghost tiny", "Remover");
+        kick.type = "button";
+        kick.addEventListener("click", () => groupDo({ op: "remove", name: member.name }, () => { close(); openGroupInfo(); }));
+        label.append(kick);
+      }
+      listEl.append(label);
+    }
+    card.append(listEl);
+
+    const actions = el("div", "modal-actions group-actions");
+    const addBtn = el("button", "pill", "Adicionar contato");
+    addBtn.type = "button";
+    addBtn.addEventListener("click", () => { close(); openGroupAdd(); });
+    const linkBtn = el("button", "pill ghost", "Convidar pelo link");
+    linkBtn.type = "button";
+    linkBtn.addEventListener("click", () => { close(); openAddPerson(room); });
+    actions.append(addBtn, linkBtn);
+    if (iAmOwner) {
+      const rename = el("button", "pill ghost", "Mudar o nome");
+      rename.type = "button";
+      rename.addEventListener("click", () => {
+        const title = prompt("Novo nome do grupo:", entry.title || "");
+        if (title && title.trim()) groupDo({ op: "rename", title: title.trim() }, () => { close(); openGroupInfo(); });
+      });
+      actions.append(rename);
+    }
+    const leave = el("button", "pill danger", "Sair do grupo");
+    leave.type = "button";
+    leave.addEventListener("click", () => groupDo({ op: "leave" }, () => {
+      close();
+      room = "";
+      store.set("localStorage", ROOM_KEY, "");
+      toast("Você saiu do grupo.", "info");
+      refreshRooms(); // sem sala aberta, ele abre a primeira conversa que sobrar.
+    }));
+    actions.append(leave);
+    card.append(actions);
+  });
+}
+
+// Escolher um contato que ainda não está no grupo para adicionar.
+function openGroupAdd() {
+  const entry = currentRoomEntry();
+  if (!entry?.group) return;
+  const inGroup = new Set((entry.members || []).map((m) => m.name));
+  const options = myContacts().filter((name) => !inGroup.has(name));
+  groupOverlay((card, close) => {
+    card.append(el("h3", "", "Adicionar ao grupo"));
+    if (!options.length) {
+      card.append(el("p", "hint", "Todos os seus contatos já estão no grupo. Use o link para convidar mais gente."));
+      const link = el("button", "pill", "Convidar pelo link");
+      link.type = "button";
+      link.addEventListener("click", () => { close(); openAddPerson(room); });
+      const actions = el("div", "modal-actions");
+      actions.append(link);
+      card.append(actions);
+      return;
+    }
+    const listEl = el("div", "group-pick-list");
+    for (const name of options) {
+      const pick = el("button", "group-pick as-button");
+      pick.type = "button";
+      const face = el("span", "avatar small");
+      paintAvatar(face, name);
+      pick.append(face, el("span", "", name));
+      pick.addEventListener("click", () => groupDo({ op: "add", name }, () => { close(); openGroupInfo(); toast(`${name} entrou no grupo.`, "ok", "user-plus"); }));
+      listEl.append(pick);
+    }
+    card.append(listEl);
   });
 }
 
@@ -5986,6 +6210,14 @@ function peerStatusText(peer) {
 }
 
 function paintPeerStatus() {
+  const group = currentRoomEntry()?.group ? currentRoomEntry() : null;
+  if (group) {
+    const names = (group.members || []).map((m) => m.name);
+    const online = presenceList.filter((user) => names.includes(user.name) && user.online).length;
+    peerStatus.classList.toggle("live", Boolean(peerTyping || online));
+    setTicker(peerStatus, peerTyping ? "alguém está digitando…" : `${names.length} ${names.length === 1 ? "pessoa" : "pessoas"}${online ? ` · ${online} online` : ""}`);
+    return;
+  }
   const peer = presenceList.find((user) => user.name === peerName);
   peerStatus.classList.toggle("live", Boolean(peerTyping || peer?.online));
   setTicker(peerStatus, peerStatusText(peer));
@@ -6000,6 +6232,7 @@ const peerProfile = $("#peer-profile");
 const peerOpen = $("#peer-open");
 
 function openPeerProfile() {
+  if (currentRoomEntry()?.group) return openGroupInfo();
   if (!peerName) return;
   closeTools();
   $("#peer-profile-since").textContent = "";

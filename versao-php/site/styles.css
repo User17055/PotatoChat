@@ -3085,3 +3085,28 @@ button.w-row { padding: 0; border: 0; background: none; text-align: left; text-d
 /* A janela da cartinha tem a altura da tela (o 100% não resolvia dentro do modal e ela esticava do tamanho do texto,
    sem rolar): assim a área da folha rola por dentro. */
 .letter-composer > .sheet-card { height: 100vh !important; height: 100dvh !important; max-height: none !important; }
+
+/* ---------- Grupos (conversa com várias pessoas) ---------- */
+.avatar.small { width: 30px; height: 30px; font-size: 12px; }
+.avatar.small::after { display: none; }
+/* Foto do grupo: cor própria e sem o pontinho de online. */
+.group-avatar { background: linear-gradient(140deg, var(--accent-2, #8a7) , var(--accent-3, #58a)); color: #fff; }
+.group-avatar::after { display: none; }
+/* Rodapé da lista de conversas: criar grupo e adicionar pessoa. */
+.room-actions { display: grid; gap: 4px; margin-top: 8px; }
+.room-action { width: 100%; border: 0; background: transparent; color: var(--accent); text-align: left; padding: 8px 10px; border-radius: 12px; font: inherit; font-weight: 600; cursor: pointer; transition: background .2s; }
+.room-action:hover { background: var(--surface-2); }
+/* Telas de grupo montadas pelo app.js. */
+.group-card { max-width: 420px; width: min(92vw, 420px); display: flex; flex-direction: column; gap: 12px; text-align: left; }
+.group-card .field-input { width: 100%; }
+.group-head { display: flex; align-items: center; gap: 12px; }
+.group-head h3 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-pick-list { display: grid; gap: 6px; max-height: 46vh; overflow: auto; }
+.group-pick { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 12px; background: var(--surface-2); }
+.group-pick.as-button { width: 100%; border: 0; color: inherit; text-align: left; font: inherit; cursor: pointer; }
+.group-pick.as-button:hover { background: var(--surface-3); }
+.group-pick > span:not(.avatar) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-pick input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); }
+.pill.tiny { padding: 4px 10px; font-size: 12px; }
+.group-actions { flex-wrap: wrap; }
+.bubble-sender { font-size: 11px; font-weight: 700; color: var(--accent); margin-bottom: 2px; }
