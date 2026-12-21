@@ -3774,6 +3774,8 @@ const WATCH_VIEW_KEY = "potato.watchView";
 const WATCH_ROOM_KEY = "potato.watchRoom";
 const WATCH_VOLUME_KEY = "potato.watchVolume";
 const watchVolume = () => Math.max(0, Math.min(100, Number(store.get("localStorage", WATCH_VOLUME_KEY) ?? 80)));
+const WATCH_CAPTIONS_KEY = "potato.watchCaptions";
+const watchCaptions = () => store.get("localStorage", WATCH_CAPTIONS_KEY) !== false;
 
 function paintWatchView() {
   const current = WATCH_VIEWS.find(([id]) => id === store.get("localStorage", WATCH_VIEW_KEY)) || WATCH_VIEWS[0];
@@ -3799,9 +3801,20 @@ $("#watch-volume").addEventListener("input", (event) => {
   store.set("localStorage", WATCH_VOLUME_KEY, Number(event.target.value));
   watchPlayer.volume(event.target.value);
 });
+setWatchCaptions(watchCaptions());
+
+// Liga/desliga as mensagens que aparecem sobre o vídeo (deixa o vídeo liso); a escolha fica salva.
+function setWatchCaptions(on) {
+  store.set("localStorage", WATCH_CAPTIONS_KEY, on);
+  watchPanel.classList.toggle("no-captions", !on);
+  const btn = $("#watch-captions");
+  btn.setAttribute("aria-pressed", String(on));
+  btn.title = on ? "Ocultar as mensagens sobre o vídeo" : "Mostrar as mensagens sobre o vídeo";
+  if (!on) $("#watch-chat-overlay").replaceChildren();
+}
 
 function showWatchMessage(message) {
-  if (!watchView || !$(".app-shell").classList.contains("watch-cinema") || message.deleted || message.call) return;
+  if (!watchView || !watchCaptions() || !$(".app-shell").classList.contains("watch-cinema") || message.deleted || message.call) return;
   const text = previewText(message);
   if (!text) return;
   const layer = $("#watch-chat-overlay");
@@ -5712,6 +5725,7 @@ watchButton.addEventListener("click", () => {
 watchPanel.addEventListener("click", async (event) => {
   const target = event.target;
   if (target.closest("#watch-leave")) return setWatchRoom(false);
+  if (target.closest("#watch-captions")) return setWatchCaptions(!watchCaptions());
   // Tela cheia como o F11: só a sala (o vídeo ou a tela de escolher, e a barra dela), sem a conversa do lado.
   if (target.closest("#watch-room-full")) return setWatchExpanded(!watchPanel.classList.contains("expanded"));
   // No app do Android, "Abrir na Netflix" abre dentro dele, já seguindo a sala.

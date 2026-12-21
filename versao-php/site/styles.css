@@ -3134,3 +3134,7 @@ button.w-row { padding: 0; border: 0; background: none; text-align: left; text-d
 .group-create-top .field-input { flex: 1; min-width: 0; }
 /* Contato marcado na criação do grupo. */
 .group-pick.picked { background: color-mix(in srgb, var(--accent) 16%, var(--surface-2)); }
+
+/* Watch Party: botão de legendas (mensagens sobre o vídeo); desligado, o vídeo fica liso. */
+#watch-captions[aria-pressed="false"] { opacity: .4; }
+.watch-panel.no-captions #watch-chat-overlay { display: none; }
