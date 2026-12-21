@@ -530,9 +530,13 @@ function connect(token, animate) {
     toast("A chamada foi aberta em outro aparelho ou aba.");
   });
   socket.on("call-accepted", sendOffer);
-  socket.on("webrtc-offer", receiveOffer);
-  socket.on("webrtc-answer", receiveAnswer);
-  socket.on("webrtc-ice", receiveIce);
+  // Com uma chamada em grupo ativa, a 1-para-1 é null e todo webrtc-* é da malha.
+  socket.on("webrtc-offer", (m) => gcall ? meshOffer(m) : receiveOffer(m));
+  socket.on("webrtc-answer", (m) => gcall ? meshAnswer(m) : receiveAnswer(m));
+  socket.on("webrtc-ice", (m) => gcall ? meshIce(m) : receiveIce(m));
+  socket.on("gcall-ring", gcallRing);
+  socket.on("gcall-update", gcallUpdate);
+  socket.on("gcall-replaced", ({ id }) => { if (gcall?.id === id) endGcall("A chamada foi aberta em outro aparelho."); });
   socket.on("webrtc-restart", (message) => {
     if (call && message.from === call.peerId && message.id === call.id && (message.generation ?? 0) === call.generation) call.recovery?.receive(message);
   });
@@ -5847,7 +5851,8 @@ function updatePresence(users) {
   paintPeerStatus();
 
   // Chamada é 1-para-1: o botão de ligar some em grupo (chamada de grupo é da próxima fase).
-  $("#call-button").classList.toggle("hidden", Boolean(group));
+  $("#call-button").classList.remove("hidden");
+  if (group) paintGroupCallButton();
 
   // Dá para ligar com a outra pessoa offline (a chamada fica esperando): o botão só avisa.
   for (const button of document.querySelectorAll("#audio-call, #video-call, #share-screen")) {
@@ -7400,6 +7405,7 @@ function syncCall(calls) {
 // de Ana"). Enquanto a chamada está aberta esperando você, tem o Entrar.
 function callCard(message) {
   const info = message.call;
+  if (info.group) return groupCallCard(info);
   const mine = info.caller === me;
   const name = (who) => el("strong", "", who === me ? "Você" : who);
   const open = info.status !== "ended";
@@ -7452,14 +7458,327 @@ function callDurationShort(ms) {
   return minutes % 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes / 60} h`;
 }
 
+// Cartão de chamada em grupo no chat (estilo Discord: começou/está acontecendo, com "Entrar").
+function groupCallCard(info) {
+  const open = info.status !== "ended";
+  const line = el("div", `call-line${open ? " open" : ""}`);
+  line.append(icon("phone"));
+  const by = el("strong", "", info.startedBy === me ? "Você" : info.startedBy);
+  const text = (node) => {
+    node.append(by.cloneNode(true), open ? (info.status === "live" ? " está numa chamada de grupo." : " começou uma chamada de grupo.") : " fez uma chamada de grupo.");
+  };
+  const long = el("span", "call-line-text call-long");
+  const short = el("span", "call-line-text call-short");
+  text(long);
+  text(short);
+  line.append(long, short);
+  if (open && gcall?.id !== info.id) {
+    const join = el("button", "call-line-join", "Entrar");
+    join.type = "button";
+    join.dataset.callAction = "join";
+    line.append(join);
+  }
+  return line;
+}
+
 function callCardAction(action, info) {
   if (action !== "join") return;
+  if (info.group) {
+    if (gcall?.id === info.id) return openGcallPanel();
+    return startOrJoinGroupCall(info.media === "video" ? "video" : "audio", info.id);
+  }
   // Entrar: a janela de atender já está aberta para ela, ou o servidor diz se ela ainda está aberta.
   if (call?.id === info.id && (call.role === "caller" || call.accepted)) return;
   socket?.timeout(8000).emit("call", { op: "get", id: info.id }, (error, result) => {
     if (error || result?.call?.id !== info.id) return toast("Essa chamada já terminou.");
     joinExistingCall(result.call);
   });
+}
+
+// ---------- chamada em grupo (malha WebRTC) ----------
+// Caminho à parte da 1-para-1: uma conexão por participante (addTrack), UI em grade própria. A lista 'participants' de
+// cada gcall-update é a fonte da verdade; quem tem o 'lease' maior (entrou depois) manda a oferta, então não há colisão.
+// Enquanto gcall está ativo, 'call' (a 1-para-1) é null, então todo webrtc-* chega para a malha.
+// shortcut: sem upgrade de mídia no meio (áudio continua áudio) nem compartilhar tela em grupo; chamada de grupo é só áudio/vídeo.
+let gcall = null;
+const groupCallsByRoom = new Map(); // sala -> último gcall-update (para saber se há chamada acontecendo)
+
+function groupCallActive(roomId) {
+  const info = groupCallsByRoom.get(roomId);
+  return info && !info.ended ? info : null;
+}
+
+function gcallRing(info) {
+  if (!info?.id) return;
+  groupCallsByRoom.set(info.room, info);
+  if (gcall || info.startedBy === me) return;
+  sound.play("ring");
+  const entry = rooms.find((r) => r.id === info.room);
+  toast(`${info.startedBy} começou uma chamada${entry?.title ? ` em ${entry.title}` : " num grupo"}. Toque em Entrar no chat.`, "live");
+  if (currentRoomEntry()?.id === info.room) paintGroupCallButton();
+}
+
+function gcallUpdate(info) {
+  if (!info?.id) return;
+  if (info.ended) groupCallsByRoom.delete(info.room);
+  else groupCallsByRoom.set(info.room, info);
+  if (gcall && info.id === gcall.id) reconcileMesh(info);
+  if (currentRoomEntry()?.id === info.room) paintGroupCallButton();
+}
+
+// O botão de ligar do cabeçalho, num grupo: "entrar" quando já há chamada, senão "iniciar".
+function paintGroupCallButton() {
+  const entry = currentRoomEntry();
+  const button = $("#call-button");
+  if (!entry?.group) return;
+  const ongoing = groupCallActive(entry.id);
+  button.classList.toggle("ongoing", Boolean(ongoing) && !gcall);
+  button.title = gcall ? "Voltar à chamada" : ongoing ? "Entrar na chamada do grupo" : "Iniciar chamada no grupo";
+}
+
+function gcallRequest(op, id, data = {}) {
+  return new Promise((resolve, reject) => socket.timeout(15000).emit("gcall", { op, id, ...data }, (error, result) => {
+    if (error || !result?.ok) reject(new Error(result?.error || "Chamada de grupo indisponível.")); else resolve(result.call);
+  }));
+}
+
+function streamState(stream) {
+  const audio = stream?.getAudioTracks()[0];
+  const video = stream?.getVideoTracks()[0];
+  return { mic: audio ? audio.enabled : false, cam: video ? video.enabled : false, screen: false };
+}
+
+const localGcallState = () => streamState(gcall?.local);
+
+async function startOrJoinGroupCall(media = "audio", joinId = "") {
+  const entry = currentRoomEntry();
+  if (!entry?.group) return;
+  if (gcall) return openGcallPanel();
+  const ongoing = joinId || groupCallActive(entry.id)?.id || "";
+  let local;
+  try {
+    local = await navigator.mediaDevices.getUserMedia(media === "video"
+      ? { audio: true, video: { width: { ideal: 1280 }, height: { ideal: 720 } } }
+      : { audio: true });
+  } catch {
+    return toast(inExtension ? mediaDeniedText() : "Precisamos do microfone para a chamada.", "error");
+  }
+  try {
+    const info = ongoing
+      ? await gcallRequest("join", ongoing, { state: streamState(local) })
+      : await gcallRequest("start", "", { media, state: streamState(local) });
+    gcall = { id: info.id, room: info.room, media: info.media, generation: info.generation, myLease: 0, local, peers: new Map(), panel: null };
+    sound.play("connected");
+    buildGcallPanel();
+    reconcileMesh(info);
+  } catch (error) {
+    local.getTracks().forEach((track) => track.stop());
+    toast(error.message || "Não foi possível entrar na chamada.", "error");
+  }
+}
+
+function reconcileMesh(info) {
+  if (!gcall || info.id !== gcall.id) return;
+  if (info.ended) return endGcall("A chamada do grupo terminou.");
+  gcall.generation = info.generation;
+  const mine = info.participants.find((p) => p.name === me);
+  if (!mine) return endGcall();
+  gcall.myLease = mine.lease;
+  const present = new Set(info.participants.map((p) => p.conn));
+  for (const conn of [...gcall.peers.keys()]) if (!present.has(conn)) dropMeshPeer(conn);
+  for (const p of info.participants) {
+    if (p.name === me) continue;
+    let peer = gcall.peers.get(p.conn);
+    if (!peer) {
+      peer = { conn: p.conn, name: p.name, state: p.state, lease: p.lease, pc: null, stream: new MediaStream(), candidates: [], el: null };
+      gcall.peers.set(p.conn, peer);
+      // Eu ofereço para quem entrou antes (lease menor); quem entra depois oferece para mim.
+      if (gcall.myLease > p.lease) startMeshPc(peer, true);
+    } else {
+      peer.name = p.name;
+      peer.state = p.state;
+    }
+    paintMeshTile(peer);
+  }
+  paintMeshSelf();
+}
+
+async function startMeshPc(peer, offer) {
+  const settings = await loadRtcConfig();
+  if (!gcall || gcall.peers.get(peer.conn) !== peer || peer.pc) return;
+  const pc = peer.pc = new RTCPeerConnection(settings.config);
+  gcall.local.getTracks().forEach((track) => pc.addTrack(track, gcall.local));
+  pc.onicecandidate = ({ candidate }) => {
+    if (candidate && gcall?.peers.get(peer.conn) === peer) socket.emit("webrtc-ice", { id: gcall.id, candidate, to: peer.conn });
+  };
+  pc.ontrack = ({ track }) => {
+    if (gcall?.peers.get(peer.conn) !== peer) return;
+    peer.stream.addTrack(track);
+    paintMeshTile(peer);
+  };
+  pc.onconnectionstatechange = () => {
+    if (gcall?.peers.get(peer.conn) !== peer) return;
+    if (pc.connectionState === "connected") sound.play("join");
+    paintMeshTile(peer);
+  };
+  if (offer) {
+    await pc.setLocalDescription(await pc.createOffer());
+    if (gcall?.peers.get(peer.conn) !== peer) return;
+    socket.emit("webrtc-offer", { id: gcall.id, to: peer.conn, description: pc.localDescription, media: gcall.media, state: localGcallState() });
+  }
+  await flushMeshCandidates(peer);
+}
+
+async function flushMeshCandidates(peer) {
+  if (!peer.pc?.remoteDescription) return;
+  for (const candidate of peer.candidates.splice(0)) await peer.pc.addIceCandidate(candidate).catch(() => {});
+}
+
+async function meshOffer({ id, description, from, state }) {
+  if (!gcall || (id && id !== gcall.id)) return;
+  let peer = gcall.peers.get(from);
+  if (!peer) {
+    peer = { conn: from, name: "", state, lease: 0, pc: null, stream: new MediaStream(), candidates: [], el: null };
+    gcall.peers.set(from, peer);
+  }
+  if (state) peer.state = state;
+  if (!peer.pc) await startMeshPc(peer, false);
+  if (!peer.pc || gcall.peers.get(from) !== peer) return;
+  try {
+    await peer.pc.setRemoteDescription(description);
+    await flushMeshCandidates(peer);
+    await peer.pc.setLocalDescription(await peer.pc.createAnswer());
+    if (gcall?.peers.get(from) !== peer) return;
+    socket.emit("webrtc-answer", { id: gcall.id, to: from, description: peer.pc.localDescription, state: localGcallState() });
+    paintMeshTile(peer);
+  } catch {}
+}
+
+async function meshAnswer({ id, description, from }) {
+  const peer = gcall?.peers.get(from);
+  if (!peer?.pc || (id && id !== gcall.id) || peer.pc.signalingState !== "have-local-offer") return;
+  await peer.pc.setRemoteDescription(description).catch(() => {});
+  await flushMeshCandidates(peer);
+}
+
+async function meshIce({ candidate, from }) {
+  const peer = gcall?.peers.get(from);
+  if (!peer || !candidate) return;
+  if (!peer.pc?.remoteDescription) peer.candidates.push(candidate);
+  else await peer.pc.addIceCandidate(candidate).catch(() => { if (peer.candidates.length < 200) peer.candidates.push(candidate); });
+}
+
+function dropMeshPeer(conn) {
+  const peer = gcall?.peers.get(conn);
+  if (!peer) return;
+  if (peer.pc) { peer.pc.onicecandidate = peer.pc.ontrack = peer.pc.onconnectionstatechange = null; peer.pc.close(); }
+  peer.el?.remove();
+  gcall.peers.delete(conn);
+}
+
+function toggleGcallMic() {
+  const track = gcall?.local.getAudioTracks()[0];
+  if (!track) return;
+  track.enabled = !track.enabled;
+  sendGcallState();
+  paintMeshSelf();
+}
+
+function toggleGcallCam() {
+  const track = gcall?.local.getVideoTracks()[0];
+  if (!track) return;
+  track.enabled = !track.enabled;
+  sendGcallState();
+  paintMeshSelf();
+}
+
+function sendGcallState() {
+  if (gcall) socket.emit("gcall", { op: "state", id: gcall.id, state: localGcallState() });
+}
+
+function leaveGroupCall() {
+  if (!gcall) return;
+  socket.emit("gcall", { op: "leave", id: gcall.id });
+  sound.play("hangup");
+  endGcall();
+}
+
+function endGcall(message) {
+  if (!gcall) return;
+  for (const conn of [...gcall.peers.keys()]) dropMeshPeer(conn);
+  gcall.local.getTracks().forEach((track) => track.stop());
+  gcall.panel?.remove();
+  gcall = null;
+  if (message) toast(message);
+}
+
+// ---- UI em grade ----
+function buildGcallPanel() {
+  if (gcall.panel) return;
+  const panel = gcall.panel = el("div", "gcall");
+  const head = el("div", "gcall-head");
+  head.append(el("strong", "", currentRoomEntry()?.title || "Chamada do grupo"));
+  const grid = gcall.grid = el("div", "gcall-grid");
+  const controls = el("div", "gcall-controls");
+  const micBtn = gcall.micBtn = el("button", "gcall-btn", "Mudo");
+  micBtn.type = "button";
+  micBtn.addEventListener("click", toggleGcallMic);
+  const camBtn = gcall.camBtn = el("button", "gcall-btn", "Câmera");
+  camBtn.type = "button";
+  camBtn.addEventListener("click", toggleGcallCam);
+  if (gcall.media !== "video") camBtn.classList.add("hidden");
+  const leave = el("button", "gcall-btn danger", "Sair");
+  leave.type = "button";
+  leave.addEventListener("click", leaveGroupCall);
+  controls.append(micBtn, camBtn, leave);
+  panel.append(head, grid, controls);
+  document.body.append(panel);
+  gcall.selfTile = tileIn(gcall.grid, "me");
+  paintMeshSelf();
+}
+
+function openGcallPanel() {
+  if (!gcall) return;
+  if (!gcall.panel) buildGcallPanel();
+}
+
+function tileIn(grid, key) {
+  const tile = el("div", "gcall-tile");
+  tile.dataset.key = key;
+  const video = el("video");
+  video.autoplay = true;
+  video.playsInline = true;
+  if (key === "me") video.muted = true;
+  const face = el("div", "gcall-face");
+  const name = el("span", "gcall-name");
+  tile.append(video, face, name);
+  grid.append(tile);
+  return tile;
+}
+
+function paintMeshBox(tile, stream, label, state, mirror) {
+  const video = tile.querySelector("video");
+  if (video.srcObject !== stream) video.srcObject = stream;
+  const hasVideo = state.cam && stream.getVideoTracks().some((t) => t.readyState === "live");
+  tile.classList.toggle("no-cam", !hasVideo);
+  tile.classList.toggle("mirror", Boolean(mirror) && hasVideo);
+  tile.classList.toggle("muted", !state.mic);
+  paintAvatar(tile.querySelector(".gcall-face"), label === "Você" ? me : label);
+  tile.querySelector(".gcall-name").textContent = label + (state.mic ? "" : " (mudo)");
+}
+
+function paintMeshSelf() {
+  if (!gcall?.selfTile) return;
+  const state = localGcallState();
+  paintMeshBox(gcall.selfTile, gcall.local, "Você", state, true);
+  if (gcall.micBtn) gcall.micBtn.textContent = state.mic ? "Mudo" : "Ativar";
+  if (gcall.camBtn) gcall.camBtn.classList.toggle("off", !state.cam);
+}
+
+function paintMeshTile(peer) {
+  if (!gcall) return;
+  if (!peer.el) peer.el = tileIn(gcall.grid, peer.conn);
+  paintMeshBox(peer.el, peer.stream, peer.name || "…", peer.state || { mic: true, cam: false }, false);
 }
 
 // ---------- chamada no app do Android ----------
@@ -7710,15 +8029,19 @@ shareSheet.addEventListener("click", (event) => {
 });
 
 // O botão do topo inicia logo uma chamada de voz; vídeo e tela ficam nos controles da chamada.
-$("#call-button").addEventListener("click", () => call ? returnToCall() : startCall("audio"));
+$("#call-button").addEventListener("click", () => {
+  if (gcall) return openGcallPanel();
+  if (currentRoomEntry()?.group) return startOrJoinGroupCall("audio");
+  return call ? returnToCall() : startCall("audio");
+});
 // Os botões do topo do Nosso cantinho fazem o mesmo que os do topo da conversa.
 document.addEventListener("click", (event) => {
   const proxy = event.target.closest("[data-proxy]");
   if (proxy && proxy.dataset.proxy === "#watch-button" && tab !== "chat") showTab("chat");
   if (proxy) $(proxy.dataset.proxy).click();
 });
-$("#audio-call").addEventListener("click", () => startCall("audio"));
-$("#video-call").addEventListener("click", () => startCall("video"));
+$("#audio-call").addEventListener("click", () => currentRoomEntry()?.group ? startOrJoinGroupCall("audio") : startCall("audio"));
+$("#video-call").addEventListener("click", () => currentRoomEntry()?.group ? startOrJoinGroupCall("video") : startCall("video"));
 $("#share-screen").addEventListener("click", () => (call?.local.screen ? toast("Você já está transmitindo.") : openShare()));
 $("#toggle-mic").addEventListener("click", toggleMic);
 $("#toggle-cam").addEventListener("click", toggleCam);
