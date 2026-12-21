@@ -3137,3 +3137,22 @@ button.w-row { padding: 0; border: 0; background: none; text-align: left; text-d
 /* Watch Party: botão de legendas (mensagens sobre o vídeo); desligado, o vídeo fica liso. */
 #watch-captions[aria-pressed="false"] { opacity: .4; }
 .watch-panel.no-captions #watch-chat-overlay { display: none; }
+
+/* Chamada em grupo (malha): painel em grade por cima de tudo. */
+.gcall { position: fixed; inset: 0; z-index: 70; display: flex; flex-direction: column; gap: 12px; padding: 16px; background: #0b0d12; color: #fff; }
+.gcall-head { display: flex; align-items: center; justify-content: center; font-size: 15px; opacity: .85; }
+.gcall-grid { flex: 1; display: grid; gap: 10px; align-content: center; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); overflow: auto; }
+.gcall-tile { position: relative; aspect-ratio: 3 / 4; max-height: 70vh; border-radius: 16px; overflow: hidden; background: #171a21; display: grid; place-items: center; }
+.gcall-tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.gcall-tile.mirror video { transform: scaleX(-1); }
+.gcall-tile.no-cam video { display: none; }
+.gcall-face { width: 84px; height: 84px; border-radius: 50%; overflow: hidden; }
+.gcall-tile:not(.no-cam) .gcall-face { display: none; }
+.gcall-name { position: absolute; left: 10px; bottom: 8px; font-size: 13px; padding: 2px 8px; border-radius: 999px; background: rgba(0,0,0,.45); }
+.gcall-tile.muted .gcall-name { color: #ff9a9a; }
+.gcall-controls { display: flex; gap: 10px; justify-content: center; }
+.gcall-btn { min-width: 84px; padding: 12px 18px; border: 0; border-radius: 999px; font-size: 15px; font-weight: 600; cursor: pointer; background: #2a2f3a; color: #fff; }
+.gcall-btn.off { background: #3a2a2a; }
+.gcall-btn.danger { background: #d9433f; }
+.gcall-btn.hidden { display: none; }
+#call-button.ongoing { color: #19c37d; }

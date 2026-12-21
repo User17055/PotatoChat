@@ -3908,6 +3908,20 @@ function act(array $me, string $event, $data)
                     }
                 }
             }
+            // Chamada em grupo: repassa entre duas conexões da mesma malha.
+            if (!$paired && $to !== '') foreach (group_calls() as $gc) {
+                $conns = array_values(array_filter(array_column(array_values($gc['parts']), 'conn')));
+                if (in_array($me['conn'], $conns, true) && in_array($to, $conns, true) && $to !== $me['conn'] && (!isset($body['id']) || $body['id'] === $gc['id'])) {
+                    $paired = true;
+                    if ($event === 'call-state') {
+                        foreach ($gc['parts'] as $who => &$part) if ($part['conn'] === $me['conn']) $part['state'] = clean_call_state($body);
+                        unset($part);
+                        save_group_call($gc);
+                        emit('gcall-update', group_call_public($gc), 'all', null, null, $gc['room']);
+                    }
+                    break;
+                }
+            }
             if (!$paired) return null;
             emit($event, array_merge($body, ['from' => $me['conn'], 'name' => $name]), 'peer', $me, $to);
             if ($event === 'webrtc-answer') emit('call-handled', null, 'self', $me);
@@ -3917,6 +3931,10 @@ function act(array $me, string $event, $data)
         case 'call':
             return call_act($me, $body);
 
+        // Chamada em grupo (malha): começar, entrar, mudar o que está ligado, sair.
+        case 'gcall':
+            return group_call_act($me, $body);
+
         // Sair (inclusive recarregar/fechar a página): só desprende esta conexão e preserva a sala.
         case 'call-ended':
         case 'call-leave':
@@ -3924,6 +3942,10 @@ function act(array $me, string $event, $data)
             foreach (all_calls() as $call) {
                 $mine = $id !== '' ? $call['id'] === $id : in_array($me['conn'], [$call['callerConn'], $call['calleeConn']], true);
                 if ($mine && in_array($name, [$call['caller'], $call['callee']], true)) call_leave($call, $name, $me['conn'], null, isset($body['lease']) ? (int) $body['lease'] : null);
+            }
+            foreach (group_calls() as $gc) {
+                $mine = $id !== '' ? $gc['id'] === $id : (($gc['parts'][$name]['conn'] ?? null) === $me['conn']);
+                if ($mine && ($gc['parts'][$name]['conn'] ?? null) === $me['conn']) group_call_leave($gc, $name, $me['conn']);
             }
             return null;
     }
@@ -4159,6 +4181,187 @@ function call_act(array $me, array $body): array
         case 'leave':
             call_leave($call, $name, $me['conn'], null, isset($body['lease']) ? (int) $body['lease'] : null);
             return ['ok' => true, 'call' => call_public(find_call($call['id']))];
+    }
+    return ['ok' => false, 'error' => 'Ação desconhecida.'];
+}
+
+// ---------- chamada em grupo (malha WebRTC, só nas salas de grupo) ----------
+// Caminho à parte da 1-para-1: fica em settings (name = 'gcall:<sala>'), com um mapa de participantes (cada um com a
+// conexão, o que tem ligado e o "lease" da entrada). Cada participante abre uma conexão WebRTC com cada outro; o servidor
+// só repassa a sinalização entre duas conexões da mesma chamada. O cliente reconcilia a malha pela lista 'participants'
+// de cada gcall-update (quem entrou abre a oferta para quem já estava).
+// shortcut: malha ponto-a-ponto, boa até ~5 pessoas; acima disso precisa de um servidor de mídia (SFU).
+
+function group_calls(): array
+{
+    $calls = [];
+    foreach (query('SELECT value FROM ' . t('settings') . " WHERE name LIKE 'gcall:%'")->fetchAll(PDO::FETCH_COLUMN) as $raw) {
+        $call = json_decode((string) $raw, true);
+        if (is_array($call) && isset($call['id'], $call['room'], $call['parts'])) $calls[] = $call;
+    }
+    return $calls;
+}
+
+function find_group_call(string $id): ?array
+{
+    foreach (group_calls() as $call) if ($id !== '' && $call['id'] === $id) return $call;
+    return null;
+}
+
+function group_call_of_room(string $room): ?array
+{
+    $raw = query('SELECT value FROM ' . t('settings') . ' WHERE name = ?', ['gcall:' . $room])->fetchColumn();
+    $call = $raw === false ? null : json_decode((string) $raw, true);
+    return is_array($call) && isset($call['id'], $call['parts']) ? $call : null;
+}
+
+function save_group_call(array $call): void
+{
+    query('INSERT INTO ' . t('settings') . ' (name, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)', ['gcall:' . $call['room'], encode($call)]);
+}
+
+function end_group_call(array $call): void
+{
+    query('DELETE FROM ' . t('settings') . ' WHERE name = ?', ['gcall:' . $call['room']]);
+    update_group_log($call, ['status' => 'ended', 'endedAt' => now_ms()]);
+    emit('gcall-update', group_call_public($call, true), 'all', null, null, $call['room']);
+}
+
+// Tira da chamada quem fechou a aba sem avisar (a conexão já não existe).
+function group_call_sweep(): void
+{
+    foreach (group_calls() as $call) {
+        $gone = false;
+        foreach ($call['parts'] as $who => $part) {
+            if (!empty($part['conn']) && !find_client($part['conn'])) { unset($call['parts'][$who]); $gone = true; }
+        }
+        if (!$gone) continue;
+        if (!array_filter($call['parts'], fn($p) => !empty($p['conn']))) { end_group_call($call); continue; }
+        $call['generation'] = (int) $call['generation'] + 1;
+        save_group_call($call);
+        update_group_log($call);
+        emit('gcall-update', group_call_public($call), 'all', null, null, $call['room']);
+    }
+}
+
+function group_call_public(?array $call, bool $ended = false): ?array
+{
+    if (!$call) return null;
+    $parts = [];
+    foreach ($call['parts'] as $who => $part) {
+        if (!empty($part['conn'])) $parts[] = ['name' => $who, 'conn' => $part['conn'], 'state' => clean_call_state($part['state'] ?? null), 'lease' => (int) ($part['lease'] ?? 0)];
+    }
+    return [
+        'id' => $call['id'], 'room' => $call['room'], 'group' => true, 'media' => $call['media'],
+        'startedAt' => $call['startedAt'], 'startedBy' => $call['startedBy'],
+        'participants' => $parts, 'generation' => (int) ($call['generation'] ?? 0), 'ended' => $ended,
+    ];
+}
+
+// A mensagem da chamada na conversa (reusa o cartão de chamada do chat).
+function group_call_log(array $call, array $changes = []): array
+{
+    $live = count(array_filter($call['parts'], fn($p) => !empty($p['conn'])));
+    return array_merge([
+        'id' => $call['id'], 'group' => true, 'media' => $call['media'], 'startedBy' => $call['startedBy'],
+        'status' => $live >= 2 ? 'live' : 'ringing', 'result' => null,
+        'startedAt' => $call['startedAt'], 'answeredAt' => $call['startedAt'], 'endedAt' => null,
+    ], $changes);
+}
+
+function update_group_log(array $call, array $changes = []): void
+{
+    $row = find_message((string) ($call['message'] ?? ''));
+    if (!$row || $row['deleted']) return;
+    $row['media'] = encode(['call' => group_call_log($call, $changes)]);
+    query('UPDATE ' . t('messages') . ' SET media = ? WHERE n = ?', [$row['media'], $row['n']]);
+    emit_message('message:update', to_message($row));
+}
+
+// Já está em alguma chamada (1-para-1 ou grupo), com conexão viva?
+function in_any_call(string $name, string $exceptGroup = ''): bool
+{
+    foreach (all_calls() as $o) if (($o['caller'] === $name && $o['callerConn']) || ($o['callee'] === $name && $o['calleeConn'])) return true;
+    foreach (group_calls() as $o) if ($o['id'] !== $exceptGroup && !empty($o['parts'][$name]['conn'])) return true;
+    return false;
+}
+
+function group_call_leave(array $call, string $name, string $conn): void
+{
+    if (($call['parts'][$name]['conn'] ?? null) !== $conn) return;
+    unset($call['parts'][$name]);
+    $call['generation'] = (int) $call['generation'] + 1;
+    if (!array_filter($call['parts'], fn($p) => !empty($p['conn']))) { end_group_call($call); return; }
+    save_group_call($call);
+    update_group_log($call);
+    emit('gcall-update', group_call_public($call), 'all', null, null, $call['room']);
+}
+
+function group_call_act(array $me, array $body): array
+{
+    group_call_sweep();
+    $op = str($body['op'] ?? '');
+    $name = $me['name'];
+    $room = $me['room'];
+
+    if ($op === 'start') {
+        if (!$room || !is_group($room)) return ['ok' => false, 'error' => 'A chamada em grupo é só nas conversas de grupo.'];
+        if (group_call_of_room($room['id'])) return ['ok' => false, 'error' => 'Já tem uma chamada nesse grupo. É só entrar.'];
+        if (in_any_call($name)) return ['ok' => false, 'error' => 'Você já está em outra chamada.'];
+        $media = in_array($body['media'] ?? '', ['audio', 'video'], true) ? $body['media'] : 'audio';
+        $startedAt = now_ms();
+        $call = [
+            'id' => uuid(), 'room' => $room['id'], 'media' => $media, 'startedAt' => $startedAt, 'startedBy' => $name,
+            'generation' => 1, 'message' => null,
+            'parts' => [$name => ['conn' => $me['conn'], 'state' => clean_call_state($body['state'] ?? null), 'joinedAt' => $startedAt, 'lease' => 1]],
+        ];
+        $row = [
+            'id' => uuid(), 'client_id' => null, 'sender' => $name, 'text' => '', 'created_at' => iso(), 'reply_to' => null,
+            'reactions' => '{}', 'deleted' => 0, 'source' => 'call', 'media' => encode(['call' => group_call_log($call)]), 'room' => $room['id'],
+        ];
+        insert_message($row);
+        set_read($room['id'], $name, $row['id'], $row['created_at']);
+        $call['message'] = $row['id'];
+        save_group_call($call);
+        emit_message('message', to_message($row));
+        // Toca para os outros membros do grupo (não para quem ligou).
+        emit('gcall-ring', group_call_public($call), 'peer', $me, null, $room['id']);
+        emit('gcall-update', group_call_public($call), 'all', null, null, $room['id']);
+        return ['ok' => true, 'call' => group_call_public($call)];
+    }
+
+    $call = find_group_call(str($body['id'] ?? ''));
+    if (!$call) return ['ok' => false, 'error' => 'Essa chamada já terminou.'];
+    if (!room_member(find_room($call['room']), $name)) return ['ok' => false, 'error' => 'Essa chamada não é para você.'];
+
+    switch ($op) {
+        case 'get':
+            return ['ok' => true, 'call' => group_call_public($call)];
+
+        case 'join':
+        case 'resume':
+            if (in_any_call($name, $call['id'])) return ['ok' => false, 'error' => 'Você já está em outra chamada.'];
+            $previous = $call['parts'][$name]['conn'] ?? null;
+            if ($previous && $previous !== $me['conn'] && find_client($previous) && $op !== 'resume') return ['ok' => false, 'error' => 'Você já está nessa chamada em outro aparelho.'];
+            $call['generation'] = (int) $call['generation'] + 1;
+            $call['parts'][$name] = ['conn' => $me['conn'], 'state' => clean_call_state($body['state'] ?? null), 'joinedAt' => now_ms(), 'lease' => $call['generation']];
+            save_group_call($call);
+            if ($previous && $previous !== $me['conn']) emit('gcall-replaced', ['id' => $call['id']], 'self', $me, $previous, $call['room']);
+            update_group_log($call);
+            emit('gcall-update', group_call_public($call), 'all', null, null, $call['room']);
+            return ['ok' => true, 'call' => group_call_public($call)];
+
+        case 'state':
+            if (($call['parts'][$name]['conn'] ?? null) === $me['conn']) {
+                $call['parts'][$name]['state'] = clean_call_state($body['state'] ?? $body);
+                save_group_call($call);
+                emit('gcall-update', group_call_public($call), 'all', null, null, $call['room']);
+            }
+            return ['ok' => true, 'call' => group_call_public($call)];
+
+        case 'leave':
+            group_call_leave($call, $name, $me['conn']);
+            return ['ok' => true];
     }
     return ['ok' => false, 'error' => 'Ação desconhecida.'];
 }
