@@ -5819,9 +5819,7 @@ function updatePresence(users) {
     peerOpen.tabIndex = 0;
     peerOpen.title = "Ver o grupo";
     peerOpen.setAttribute("aria-label", `Ver o grupo ${group.title || ""}`.trim());
-    peerAvatar.textContent = groupInitial(group.title);
-    peerAvatar.classList.add("group-avatar");
-    peerAvatar.classList.remove("online");
+    paintGroupAvatar(peerAvatar, group);
   } else {
     roomTitle.textContent = peer ? peer.name : "Ninguém aqui ainda";
     peerOpen.classList.toggle("has-peer", Boolean(peer));
@@ -5856,8 +5854,7 @@ function paintRooms() {
     row.classList.toggle("active", tab === "chat" && entry.id === room);
     const avatar = el("div", "avatar");
     if (entry.group) {
-      avatar.classList.add("group-avatar");
-      avatar.textContent = groupInitial(entry.title);
+      paintGroupAvatar(avatar, entry);
     } else {
       paintAvatar(avatar, entry.peer);
       avatar.classList.toggle("online", Boolean(person?.online));
@@ -5891,6 +5888,21 @@ function paintRooms() {
 // A inicial do nome do grupo, para a foto redonda.
 function groupInitial(title) {
   return (String(title || "").trim().charAt(0) || "#").toUpperCase();
+}
+
+// Desenha a foto do grupo num avatar: a imagem, se houver; senão, a inicial do nome.
+function paintGroupAvatar(node, entry) {
+  node.classList.add("group-avatar");
+  node.classList.remove("online");
+  if (entry?.avatar) {
+    node.classList.add("has-photo");
+    node.style.backgroundImage = `url("${entry.avatar}")`;
+    node.textContent = "";
+  } else {
+    node.classList.remove("has-photo");
+    node.style.backgroundImage = "";
+    node.textContent = groupInitial(entry?.title);
+  }
 }
 
 function currentRoomEntry() {
@@ -5934,8 +5946,15 @@ function refreshRooms() {
     paintRooms();
     paintMenuDot();
     for (const entry of rooms) if (!known.has(entry.id)) toast(entry.group ? `Você entrou no grupo ${entry.title || ""}`.trim() : `${entry.peer} agora está nas suas conversas`, "ok", "user-plus");
-    // Era a primeira conversa: ela abre.
+    // A conversa aberta saiu da lista (saiu ou foi removido do grupo): abre outra.
+    if (room && !rooms.some((entry) => entry.id === room)) {
+      room = "";
+      store.set("localStorage", ROOM_KEY, "");
+    }
+    // Sem conversa aberta: abre a primeira (a primeira de todas, ou a que sobrou).
     if (!room && rooms[0]) openRoom(rooms[0].id);
+    // Nome/foto/membros do grupo podem ter mudado: o cabeçalho acompanha.
+    updatePresence(presenceList);
   });
 }
 
@@ -6056,25 +6075,57 @@ function openCreateGroup() {
   const contacts = myContacts();
   groupOverlay((card, close) => {
     card.append(el("h3", "", "Novo grupo"));
+
+    // Nome + foto (a foto é opcional; vai junto assim que o grupo nasce).
+    let photo = null;
+    const top = el("div", "group-create-top");
+    const face = el("span", "avatar big group-avatar", "#");
+    const photoBtn = el("button", "group-photo-edit", "Adicionar foto");
+    photoBtn.type = "button";
+    const photoWrap = el("div", "group-photo");
+    photoWrap.append(face, photoBtn);
     const nameField = el("input", "field-input");
     nameField.type = "text";
     nameField.maxLength = 48;
     nameField.placeholder = "Nome do grupo";
-    card.append(nameField);
-    card.append(el("p", "hint", contacts.length ? "Escolha quem entra (dá para adicionar mais depois):" : "Você ainda não tem contatos. Crie o grupo e convide pelo link depois."));
+    const refreshFace = () => { if (photo) { face.classList.add("has-photo"); face.style.backgroundImage = `url("${photo}")`; face.textContent = ""; } else { face.classList.remove("has-photo"); face.style.backgroundImage = ""; face.textContent = groupInitial(nameField.value); } };
+    nameField.addEventListener("input", refreshFace);
+    photoBtn.addEventListener("click", () => {
+      const input = el("input");
+      input.type = "file";
+      input.accept = "image/*";
+      input.addEventListener("change", async () => {
+        const [file] = input.files;
+        if (!file) return;
+        try { photo = await squarePhoto(file); photoBtn.textContent = "Trocar foto"; refreshFace(); }
+        catch (error) { toast(error.message || "Não deu para usar essa imagem.", "error"); }
+      });
+      input.click();
+    });
+    top.append(photoWrap, nameField);
+    card.append(top);
+
+    // Escolher quem entra, com contador.
+    const hint = el("p", "hint", contacts.length ? "Escolha quem entra (dá para adicionar mais depois):" : "Você ainda não tem contatos. Crie o grupo e convide pelo link depois.");
+    card.append(hint);
     const picks = new Set();
     const listEl = el("div", "group-pick-list");
     for (const name of contacts) {
       const label = el("label", "group-pick");
       const box = el("input");
       box.type = "checkbox";
-      box.addEventListener("change", () => box.checked ? picks.add(name) : picks.delete(name));
-      const face = el("span", "avatar small");
-      paintAvatar(face, name);
-      label.append(box, face, el("span", "", name));
+      box.addEventListener("change", () => {
+        box.checked ? picks.add(name) : picks.delete(name);
+        label.classList.toggle("picked", box.checked);
+        hint.textContent = picks.size ? `${picks.size} ${picks.size === 1 ? "pessoa escolhida" : "pessoas escolhidas"} (você também entra).` : "Escolha quem entra (dá para adicionar mais depois):";
+      });
+      const face2 = el("span", "avatar small");
+      paintAvatar(face2, name);
+      label.append(box, face2, el("span", "", name));
       listEl.append(label);
     }
     card.append(listEl);
+
     const actions = el("div", "modal-actions");
     const cancel = el("button", "pill ghost", "Cancelar");
     cancel.type = "button";
@@ -6083,14 +6134,18 @@ function openCreateGroup() {
     create.type = "button";
     create.addEventListener("click", () => {
       const title = nameField.value.trim();
-      if (!title) return toast("Dê um nome ao grupo.", "error");
+      if (!title) { nameField.focus(); return toast("Dê um nome ao grupo.", "error"); }
       create.disabled = true;
       socket.timeout(10000).emit("group", { op: "create", title, members: [...picks] }, (error, result) => {
         create.disabled = false;
         if (error || !result?.ok) { sound.play("error"); return toast(result?.error || "Não deu para criar o grupo agora.", "error"); }
         close();
         refreshRooms();
-        openRoom(result.room).then((opened) => { if (opened) showTab("chat"); });
+        openRoom(result.room).then((opened) => {
+          if (opened) showTab("chat");
+          // A sala já está aberta (auth.room = grupo): manda a foto escolhida.
+          if (photo) socket.timeout(15000).emit("group", { op: "photo", image: photo }, () => refreshRooms());
+        });
         toast(`Grupo "${title}" criado!`, "ok", "user-plus");
       });
     });
@@ -6098,6 +6153,24 @@ function openCreateGroup() {
     card.append(actions);
     nameField.focus();
   });
+}
+
+// Escolher e enviar a foto do grupo (reaproveita o recorte/redução da foto de perfil).
+function pickGroupPhoto(close) {
+  const input = el("input");
+  input.type = "file";
+  input.accept = "image/*";
+  input.addEventListener("change", async () => {
+    const [file] = input.files;
+    if (!file) return;
+    try {
+      const image = await squarePhoto(file);
+      groupDo({ op: "photo", image }, () => { close?.(); openGroupInfo(); toast("Foto do grupo atualizada!", "ok", "user-plus"); });
+    } catch (error) {
+      toast(error.message || "Não deu para usar essa imagem.", "error");
+    }
+  });
+  input.click();
 }
 
 // Uma ação de grupo (renomear, adicionar, remover, sair): manda na sala aberta e reabre o painel.
@@ -6116,8 +6189,19 @@ function openGroupInfo() {
   const iAmOwner = entry.owner === me;
   groupOverlay((card, close) => {
     const head = el("div", "group-head");
-    const face = el("span", "avatar big group-avatar", groupInitial(entry.title));
-    head.append(face, el("h3", "", entry.title || "Grupo"));
+    const face = el("span", "avatar big");
+    paintGroupAvatar(face, entry);
+    if (iAmOwner) {
+      const editPhoto = el("button", "group-photo-edit", "Trocar foto");
+      editPhoto.type = "button";
+      editPhoto.addEventListener("click", () => pickGroupPhoto(close));
+      const photoWrap = el("div", "group-photo");
+      photoWrap.append(face, editPhoto);
+      head.append(photoWrap);
+    } else {
+      head.append(face);
+    }
+    head.append(el("h3", "", entry.title || "Grupo"));
     card.append(head);
     card.append(el("p", "hint", `${(entry.members || []).length} ${(entry.members || []).length === 1 ? "pessoa" : "pessoas"}`));
 
@@ -6154,6 +6238,12 @@ function openGroupInfo() {
         if (title && title.trim()) groupDo({ op: "rename", title: title.trim() }, () => { close(); openGroupInfo(); });
       });
       actions.append(rename);
+      if (entry.avatar) {
+        const rmPhoto = el("button", "pill ghost", "Remover foto");
+        rmPhoto.type = "button";
+        rmPhoto.addEventListener("click", () => groupDo({ op: "photo", image: null }, () => { close(); openGroupInfo(); toast("Foto do grupo removida.", "ok"); }));
+        actions.append(rmPhoto);
+      }
     }
     const leave = el("button", "pill danger", "Sair do grupo");
     leave.type = "button";

@@ -3110,3 +3110,13 @@ button.w-row { padding: 0; border: 0; background: none; text-align: left; text-d
 .pill.tiny { padding: 4px 10px; font-size: 12px; }
 .group-actions { flex-wrap: wrap; }
 .bubble-sender { font-size: 11px; font-weight: 700; color: var(--accent); margin-bottom: 2px; }
+/* Grupo não usa o gorro de Natal (a foto tem inicial/imagem própria). */
+.group-avatar::before { display: none !important; }
+/* Foto do grupo (painel e criação). */
+.group-photo { position: relative; display: inline-grid; justify-items: center; gap: 6px; }
+.group-photo-edit { border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; padding: 2px 6px; border-radius: 8px; }
+.group-photo-edit:hover { background: var(--surface-2); }
+.group-create-top { display: flex; align-items: center; gap: 14px; }
+.group-create-top .field-input { flex: 1; min-width: 0; }
+/* Contato marcado na criação do grupo. */
+.group-pick.picked { background: color-mix(in srgb, var(--accent) 16%, var(--surface-2)); }

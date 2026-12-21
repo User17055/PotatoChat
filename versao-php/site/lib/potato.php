@@ -18,7 +18,7 @@ const SEARCH_PAGE = 30;
 const REACTIONS = ['❤️', '😂', '😮', '😢', '👍', '🔥'];
 const MAX_BODY = 1000000;
 const EVENT_KEEP_MS = 120000;
-const SCHEMA_VERSION = '11';
+const SCHEMA_VERSION = '12';
 const MIN_PASSWORD = 4;
 const AVATAR_MAX = 400000;
 // GIF animado vai sem recortar (o recorte tiraria a animação): limite maior, que ainda cabe numa requisição.
@@ -399,7 +399,8 @@ function event_columns(): array
     return ['room' => 'room VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NULL'];
 }
 
-// Colunas de grupo nas conversas (kind='dm' nas conversas antigas, que são todas DMs).
+// Colunas de grupo nas conversas (kind='dm' nas conversas antigas, que são todas DMs). A foto do grupo fica aqui, como a
+// de perfil fica em users (mesmo api.php?action=avatar).
 function room_columns(): array
 {
     $ascii = 'CHARACTER SET ascii COLLATE ascii_bin';
@@ -408,6 +409,9 @@ function room_columns(): array
         'kind' => "kind VARCHAR(8) $ascii NOT NULL DEFAULT 'dm'",
         'title' => "title VARCHAR(64) $exact NULL",
         'owner' => "owner VARCHAR(64) $exact NULL",
+        'avatar' => "avatar MEDIUMTEXT $ascii NULL",
+        'avatar_type' => "avatar_type VARCHAR(16) $ascii NULL",
+        'avatar_key' => "avatar_key CHAR(32) $ascii NULL",
     ];
 }
 
@@ -811,6 +815,7 @@ function room_meta(array $room, string $name): array
         'title' => $group ? ($room['title'] ?? null) : null,
         'owner' => $group ? ($room['owner'] ?? null) : null,
         'members' => $group ? group_members($room) : null,
+        'avatar' => $group ? avatar_url($room['avatar_key'] ?? null) : null,
     ];
 }
 
@@ -934,6 +939,12 @@ function group_act(array $me, array $body): array
             emit('rooms', ['room' => $id], 'all', null, null, $id);
             return ['ok' => true];
 
+        case 'photo':
+            if (!$owner) return ['ok' => false, 'error' => 'Só quem criou o grupo pode mudar a foto.'];
+            $result = set_group_avatar($id, $body['image'] ?? null);
+            if ($result['ok']) emit('rooms', ['room' => $id], 'all', null, null, $id);
+            return $result;
+
         case 'add':
             if (count(room_people($room)) >= GROUP_MAX) return ['ok' => false, 'error' => 'O grupo está cheio.'];
             $account = find_account(str($body['name'] ?? ''));
@@ -949,9 +960,8 @@ function group_act(array $me, array $body): array
             if ($who === '' || same_name($who, $name) || !room_member($room, $who)) return ['ok' => false, 'error' => 'Essa pessoa não está no grupo.'];
             query('DELETE FROM ' . t('room_members') . ' WHERE room = ? AND name = ?', [$id, $who]);
             emit('rooms', ['room' => $id], 'all', null, null, $id);
-            // Quem saiu não recebe eventos da sala: um sinal global faz cada um recarregar a própria lista.
-            // shortcut: ping para todos os conectados; refina (evento por pessoa) se ficar barulhento.
-            emit('rooms');
+            // Quem saiu da sala não recebe mais os eventos dela: avisa só as conexões dessa pessoa.
+            emit_to_name('rooms', ['room' => $id, 'left' => $who], $who);
             return ['ok' => true];
 
         case 'leave':
@@ -959,7 +969,8 @@ function group_act(array $me, array $body): array
             // Grupo sem ninguém some. Se o dono sai, o grupo segue sem dono (ninguém renomeia/remove, mas a conversa continua).
             if (!room_people($room)) query('DELETE FROM ' . t('rooms') . ' WHERE id = ?', [$id]);
             emit('rooms', ['room' => $id], 'all', null, null, $id);
-            emit('rooms');
+            // As outras abas/aparelhos de quem saiu também atualizam a lista (a sala some lá).
+            emit_to_name('rooms', ['room' => $id, 'left' => $name], $name);
             return ['ok' => true];
     }
     return ['ok' => false, 'error' => 'Ação desconhecida.'];
@@ -972,6 +983,21 @@ function avatar_url(?string $key): ?string
     return $key ? 'api.php?action=avatar&k=' . $key : null;
 }
 
+// Confere a foto que veio do navegador (data URL já recortada, ou GIF inteiro). Devolve ['mime','b64'] ou ['error'].
+function check_avatar($image): array
+{
+    if (!is_string($image) || !preg_match('#^data:image/(jpeg|png|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$#', $image, $match)) {
+        return ['error' => 'Formato de imagem não aceito.'];
+    }
+    $raw = base64_decode($match[2], true);
+    if ($raw === false || strlen($raw) > ($match[1] === 'gif' ? AVATAR_GIF_MAX : AVATAR_MAX)) return ['error' => 'Imagem grande demais.'];
+    $info = @getimagesizefromstring($raw);
+    if (!$info || $info['mime'] !== 'image/' . $match[1] || $info[0] < 16 || $info[1] < 16 || $info[0] > 2048 || $info[1] > 2048) {
+        return ['error' => 'Imagem inválida.'];
+    }
+    return ['mime' => $info['mime'], 'b64' => base64_encode($raw)];
+}
+
 // Foto já recortada e reduzida no navegador (data URL), ou GIF animado inteiro. null remove a foto.
 function set_avatar(string $name, $image): array
 {
@@ -980,26 +1006,35 @@ function set_avatar(string $name, $image): array
         emit('presence');
         return ['ok' => true, 'avatar' => null];
     }
-    if (!is_string($image) || !preg_match('#^data:image/(jpeg|png|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$#', $image, $match)) {
-        return ['ok' => false, 'error' => 'Formato de imagem não aceito.'];
-    }
-    $raw = base64_decode($match[2], true);
-    if ($raw === false || strlen($raw) > ($match[1] === 'gif' ? AVATAR_GIF_MAX : AVATAR_MAX)) return ['ok' => false, 'error' => 'Imagem grande demais.'];
-    $info = @getimagesizefromstring($raw);
-    if (!$info || $info['mime'] !== 'image/' . $match[1] || $info[0] < 16 || $info[1] < 16 || $info[0] > 2048 || $info[1] > 2048) {
-        return ['ok' => false, 'error' => 'Imagem inválida.'];
-    }
+    $checked = check_avatar($image);
+    if (isset($checked['error'])) return ['ok' => false, 'error' => $checked['error']];
     // Chave nova a cada troca: o endereço da foto muda e ninguém fica com a antiga no cache.
     $key = bin2hex(random_bytes(16));
-    query('UPDATE ' . t('users') . ' SET avatar = ?, avatar_type = ?, avatar_key = ? WHERE name = ?', [base64_encode($raw), $info['mime'], $key, $name]);
+    query('UPDATE ' . t('users') . ' SET avatar = ?, avatar_type = ?, avatar_key = ? WHERE name = ?', [$checked['b64'], $checked['mime'], $key, $name]);
     emit('presence');
     return ['ok' => true, 'avatar' => avatar_url($key)];
 }
 
+// Foto do grupo (mesma validação da de perfil). null remove.
+function set_group_avatar(string $room, $image): array
+{
+    if ($image === null || $image === '') {
+        query('UPDATE ' . t('rooms') . ' SET avatar = NULL, avatar_type = NULL, avatar_key = NULL WHERE id = ?', [$room]);
+        return ['ok' => true, 'avatar' => null];
+    }
+    $checked = check_avatar($image);
+    if (isset($checked['error'])) return ['ok' => false, 'error' => $checked['error']];
+    $key = bin2hex(random_bytes(16));
+    query('UPDATE ' . t('rooms') . ' SET avatar = ?, avatar_type = ?, avatar_key = ? WHERE id = ?', [$checked['b64'], $checked['mime'], $key, $room]);
+    return ['ok' => true, 'avatar' => avatar_url($key)];
+}
+
+// A foto por trás de uma chave: a de perfil (users) ou a de um grupo (rooms).
 function find_avatar(string $key): ?array
 {
     if (!preg_match('/^[0-9a-f]{32}$/', $key)) return null;
-    $row = query('SELECT avatar, avatar_type FROM ' . t('users') . ' WHERE avatar_key = ?', [$key])->fetch();
+    $row = query('SELECT avatar, avatar_type FROM ' . t('users') . ' WHERE avatar_key = ?', [$key])->fetch()
+        ?: query('SELECT avatar, avatar_type FROM ' . t('rooms') . ' WHERE avatar_key = ?', [$key])->fetch();
     return $row ? ['type' => $row['avatar_type'], 'data' => (string) base64_decode($row['avatar'])] : null;
 }
 
@@ -3583,6 +3618,15 @@ function emit_message(string $type, array $message): void
 function emit_us(array $data, string $scope = 'all', ?array $from = null): void
 {
     emit('us', $data, $scope, $from, null, couple_room()['id'] ?? null);
+}
+
+// Um evento só para as conexões (abas, celular) de uma pessoa, sem sala: usado para avisar quem saiu ou foi removido de
+// um grupo (que, fora dele, não recebe mais os eventos da sala).
+function emit_to_name(string $type, $data, string $name): void
+{
+    foreach (query('SELECT conn FROM ' . t('clients') . ' WHERE name = ?', [$name])->fetchAll(PDO::FETCH_COLUMN) as $conn) {
+        emit($type, $data, 'all', null, (string) $conn);
+    }
 }
 
 function event_for(array $event, string $conn, array $client): bool
