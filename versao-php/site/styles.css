@@ -3094,16 +3094,19 @@ button.w-row { padding: 0; border: 0; background: none; text-align: left; text-d
 .group-avatar { background-image: linear-gradient(140deg, var(--accent-2, #8a7), var(--accent-3, #58a)); background-color: color-mix(in srgb, var(--accent) 30%, var(--surface-2)); color: #fff; }
 .group-avatar.has-photo { color: transparent; }
 .group-avatar::after { display: none; }
-/* Rodapé da lista de conversas: criar grupo e adicionar pessoa. */
-.room-actions { display: grid; gap: 4px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
-/* Mesmo visual dos itens do menu; o chip do ícone ganha um "+" no canto. */
-.room-action.side-link { cursor: pointer; }
-.room-action-icon { position: relative; background: color-mix(in srgb, var(--accent) 16%, var(--surface-2)); color: var(--accent); }
-.room-action-plus { position: absolute; right: -3px; bottom: -3px; width: 15px; height: 15px; border-radius: 50%; background: var(--accent); border: 2px solid var(--surface); }
-.room-action-plus::before, .room-action-plus::after { content: ""; position: absolute; left: 50%; top: 50%; translate: -50% -50%; background: var(--accent-ink, #1a1a1a); }
-.room-action-plus::before { width: 7px; height: 2px; }
-.room-action-plus::after { width: 2px; height: 7px; }
-.room-action:hover .room-action-icon { background: color-mix(in srgb, var(--accent) 28%, var(--surface-2)); }
+/* "Conversas" com o "+" à direita (abre o menu de nova conversa/grupo). */
+.room-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.new-chat { flex: none; width: 28px; height: 28px; border: 0; border-radius: 50%; display: grid; place-items: center; cursor: pointer; background: color-mix(in srgb, var(--accent) 18%, var(--surface-2)); color: var(--accent); transition: background .2s, scale .15s; }
+.new-chat:hover { background: color-mix(in srgb, var(--accent) 30%, var(--surface-2)); }
+.new-chat:active { scale: .92; }
+.new-chat .icon { width: 17px; height: 17px; }
+/* Menu do "+": opções grandes (ícone + título + explicação). */
+.add-menu { max-width: 380px; width: min(92vw, 380px); display: flex; flex-direction: column; gap: 10px; text-align: left; }
+.add-menu-option { display: flex; align-items: center; gap: 12px; width: 100%; border: 0; background: var(--surface-2); color: inherit; text-align: left; padding: 12px 14px; border-radius: 14px; cursor: pointer; transition: background .2s; }
+.add-menu-option:hover { background: var(--surface-3); }
+.add-menu-text { display: grid; gap: 2px; }
+.add-menu-text small { color: var(--muted); font-size: 12px; }
+.room-action-icon { background: color-mix(in srgb, var(--accent) 16%, var(--surface-2)); color: var(--accent); }
 /* Telas de grupo montadas pelo app.js. */
 .group-card { max-width: 420px; width: min(92vw, 420px); display: flex; flex-direction: column; gap: 12px; text-align: left; }
 .group-card .field-input { width: 100%; }

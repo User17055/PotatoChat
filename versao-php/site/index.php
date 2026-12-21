@@ -304,7 +304,10 @@ function asset(string $file): string
       <aside id="sidebar" class="sidebar" aria-label="Menu">
         <div class="sidebar-top">
           <div class="brand-row"><strong><span class="brand-initial">P</span>otato</strong></div>
-          <div class="room-label">Conversas</div>
+          <div class="room-label room-label-row">
+            <span>Conversas</span>
+            <button id="new-chat" class="new-chat" type="button" title="Nova conversa ou grupo" aria-label="Nova conversa ou grupo"><svg class="icon"><use href="#i-plus" /></svg></button>
+          </div>
           <div id="people" class="people"></div>
           <div class="room-label couple-only">Nosso cantinho</div>
           <nav class="side-nav couple-only" aria-label="Nosso cantinho">

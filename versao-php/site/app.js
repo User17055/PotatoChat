@@ -5832,6 +5832,9 @@ function updatePresence(users) {
   }
   paintPeerStatus();
 
+  // Chamada é 1-para-1: o botão de ligar some em grupo (chamada de grupo é da próxima fase).
+  $("#call-button").classList.toggle("hidden", Boolean(group));
+
   // Dá para ligar com a outra pessoa offline (a chamada fica esperando): o botão só avisa.
   for (const button of document.querySelectorAll("#audio-call, #video-call, #share-screen")) {
     button.title = peer?.online ? button.dataset.title : `${button.dataset.title} (${peer?.name || "a outra pessoa"} está offline: a chamada fica esperando)`;
@@ -5873,23 +5876,30 @@ function paintRooms() {
     row.append(avatar, text, badge);
     return row;
   });
-  // Rodapé: criar grupo e adicionar pessoa, no mesmo estilo dos itens do menu (chip de ícone + rótulo).
-  const actions = el("div", "room-actions");
-  actions.append(roomAction("newGroup", "users", "Criar grupo"), roomAction("addPerson", "user-plus", "Adicionar pessoa"));
-  peopleEl.replaceChildren(...rows, actions);
+  peopleEl.replaceChildren(...rows);
 }
 
-// Um botão do rodapé da lista (criar grupo / adicionar pessoa): chip de ícone com um "+" e o rótulo.
-function roomAction(dataKey, iconName, label) {
-  const button = el("button", "side-link room-action");
+// O menu do "+": escolher entre começar uma conversa (convite) ou criar um grupo.
+function openAddMenu() {
+  closeDrawer();
+  groupOverlay((card, close) => {
+    card.classList.add("add-menu");
+    card.append(el("h3", "", "Começar algo novo"));
+    card.append(addMenuOption("user-plus", "Adicionar pessoa", "Convide alguém por um link para conversar a sós.", () => { close(); openAddPerson(); }));
+    card.append(addMenuOption("users", "Criar grupo", "Uma conversa com várias pessoas.", () => { close(); openCreateGroup(); }));
+  });
+}
+
+// Uma opção do menu do "+": chip de ícone, título e explicação.
+function addMenuOption(iconName, label, desc, onClick) {
+  const button = el("button", "add-menu-option");
   button.type = "button";
-  button.dataset[dataKey] = "1";
   const chip = el("span", "side-icon room-action-icon");
   chip.append(icon(iconName));
-  chip.append(el("i", "room-action-plus"));
-  const textWrap = el("span", "side-text");
-  textWrap.append(el("strong", "", label));
-  button.append(chip, textWrap);
+  const text = el("span", "add-menu-text");
+  text.append(el("strong", "", label), el("small", "", desc));
+  button.append(chip, text);
+  button.addEventListener("click", onClick);
   return button;
 }
 
@@ -5917,9 +5927,10 @@ function currentRoomEntry() {
   return rooms.find((entry) => entry.id === room) || null;
 }
 
+// O "+" ao lado de "Conversas": abre o menu com Adicionar pessoa / Criar grupo.
+$("#new-chat").addEventListener("click", openAddMenu);
+
 peopleEl.addEventListener("click", (event) => {
-  if (event.target.closest("[data-new-group]")) return openCreateGroup();
-  if (event.target.closest("[data-add-person]")) return openAddPerson();
   const row = event.target.closest("[data-room]");
   if (!row) return;
   closeDrawer();
@@ -7148,7 +7159,10 @@ async function startCall(media, share = {}) {
   }
   if (!peerName || !socket?.connected) {
     sound.play("error");
-    return toast(peerName ? "Sem conexão agora. Tente de novo em instantes." : "Dá para ligar quando a outra pessoa criar a conta dela.", "error");
+    const why = peerName ? "Sem conexão agora. Tente de novo em instantes."
+      : currentRoomEntry()?.group ? "Chamada em grupo ainda não: por enquanto a ligação é só nas conversas de duas pessoas."
+      : "Dá para ligar quando a outra pessoa criar a conta dela.";
+    return toast(why, "error");
   }
   const available = [...availableCalls.values()].find((info) => info.room === room);
   if (available) return joinExistingCall(available, false, media);
