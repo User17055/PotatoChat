@@ -7567,9 +7567,9 @@ async function startOrJoinGroupCall(media = "audio", joinId = "") {
     const info = ongoing
       ? await gcallRequest("join", ongoing, { state: streamState(local) })
       : await gcallRequest("start", "", { media, state: streamState(local) });
-    gcall = { id: info.id, room: info.room, media: info.media, generation: info.generation, myLease: 0, local, peers: new Map(), panel: null };
+    gcall = { id: info.id, room: info.room, media: info.media, generation: info.generation, myLease: 0, local, peers: new Map() };
     sound.play("connected");
-    buildGcallPanel();
+    showGroupCallPanel();
     reconcileMesh(info);
   } catch (error) {
     local.getTracks().forEach((track) => track.stop());
@@ -7707,78 +7707,91 @@ function endGcall(message) {
   if (!gcall) return;
   for (const conn of [...gcall.peers.keys()]) dropMeshPeer(conn);
   gcall.local.getTracks().forEach((track) => track.stop());
-  gcall.panel?.remove();
+  hideGroupCallPanel();
   gcall = null;
   if (message) toast(message);
 }
 
-// ---- UI em grade ----
-function buildGcallPanel() {
-  if (gcall.panel) return;
-  const panel = gcall.panel = el("div", "gcall");
-  const head = el("div", "gcall-head");
-  head.append(el("strong", "", currentRoomEntry()?.title || "Chamada do grupo"));
-  const grid = gcall.grid = el("div", "gcall-grid");
-  const controls = el("div", "gcall-controls");
-  const micBtn = gcall.micBtn = el("button", "gcall-btn", "Mudo");
-  micBtn.type = "button";
-  micBtn.addEventListener("click", toggleGcallMic);
-  const camBtn = gcall.camBtn = el("button", "gcall-btn", "Câmera");
-  camBtn.type = "button";
-  camBtn.addEventListener("click", toggleGcallCam);
-  if (gcall.media !== "video") camBtn.classList.add("hidden");
-  const leave = el("button", "gcall-btn danger", "Sair");
-  leave.type = "button";
-  leave.addEventListener("click", leaveGroupCall);
-  controls.append(micBtn, camBtn, leave);
-  panel.append(head, grid, controls);
-  document.body.append(panel);
-  gcall.selfTile = tileIn(gcall.grid, "me");
+// ---- UI: reusa o MESMO painel da chamada solo (#call-panel), para ficar idêntico ----
+function showGroupCallPanel() {
+  const panel = $("#call-panel");
+  $("#stage").classList.add("group-stage");
+  $("#tile-peer").classList.add("hidden");           // o par da solo não é usado em grupo
+  $("#call-status").textContent = "Chamada do grupo";
+  $("#call-timer").textContent = "";
+  $(".call-info")?.classList.remove("live");
+  $("#toggle-live").classList.add("hidden");          // sem transmitir tela em grupo (v1)
+  $("#toggle-cam").classList.toggle("hidden", gcall.media !== "video");
+  showTab("chat");
+  chatView.classList.add("in-call");
+  panel.classList.remove("hidden");
+  window.gsap?.killTweensOf(panel);
+  fx.show(panel, { y: -20, scale: 0.97 });
   paintMeshSelf();
+  scrollToLatest?.();
+}
+
+function hideGroupCallPanel() {
+  for (const tile of document.querySelectorAll(".gtile")) tile.remove();
+  const meVideo = $("#local-video");
+  if (meVideo) meVideo.srcObject = null;
+  $("#tile-me").classList.remove("has-video", "muted", "mirror");
+  $("#tile-peer").classList.remove("hidden");
+  $("#stage").classList.remove("group-stage");
+  $("#toggle-live").classList.remove("hidden");
+  $("#toggle-cam").classList.remove("hidden");
+  // Só sai do modo chamada se não houver uma chamada solo acontecendo.
+  if (!call) {
+    $("#call-panel").classList.add("hidden");
+    chatView.classList.remove("in-call");
+  }
 }
 
 function openGcallPanel() {
-  if (!gcall) return;
-  if (!gcall.panel) buildGcallPanel();
+  if (gcall) showGroupCallPanel();
 }
 
-function tileIn(grid, key) {
-  const tile = el("div", "gcall-tile");
+// Um tile no mesmo formato da chamada solo (.tile.person-tile).
+function groupTile(key) {
+  const tile = el("div", "tile person-tile gtile");
   tile.dataset.key = key;
   const video = el("video");
   video.autoplay = true;
   video.playsInline = true;
-  if (key === "me") video.muted = true;
-  const face = el("div", "gcall-face");
-  const name = el("span", "gcall-name");
-  tile.append(video, face, name);
-  grid.append(tile);
+  const face = el("div", "avatar big");
+  const badge = el("span", "mute-badge");
+  badge.innerHTML = '<svg class="icon"><use href="#i-mic-off" /></svg>';
+  const name = el("span", "tile-name");
+  name.innerHTML = '<svg class="icon"><use href="#i-mic-off" /></svg><span></span><b class="live-tag">AO VIVO</b>';
+  tile.append(video, face, badge, name);
+  $("#stage .tiles").append(tile);
   return tile;
 }
 
-function paintMeshBox(tile, stream, label, state, mirror) {
+function paintGroupTile(tile, stream, label, state, self) {
   const video = tile.querySelector("video");
   if (video.srcObject !== stream) video.srcObject = stream;
-  const hasVideo = state.cam && stream.getVideoTracks().some((t) => t.readyState === "live");
-  tile.classList.toggle("no-cam", !hasVideo);
-  tile.classList.toggle("mirror", Boolean(mirror) && hasVideo);
-  tile.classList.toggle("muted", !state.mic);
-  paintAvatar(tile.querySelector(".gcall-face"), label === "Você" ? me : label);
-  tile.querySelector(".gcall-name").textContent = label + (state.mic ? "" : " (mudo)");
+  video.muted = Boolean(self); // não ouvir a si mesmo
+  const hasVideo = Boolean(state?.cam) && stream.getVideoTracks().some((track) => track.readyState === "live");
+  tile.classList.toggle("has-video", hasVideo);
+  tile.classList.toggle("muted", !state?.mic);
+  tile.classList.toggle("mirror", Boolean(self));
+  paintAvatar(tile.querySelector(".avatar"), self ? me : label);
+  tile.querySelector(".tile-name > span").textContent = label;
 }
 
 function paintMeshSelf() {
-  if (!gcall?.selfTile) return;
+  if (!gcall) return;
   const state = localGcallState();
-  paintMeshBox(gcall.selfTile, gcall.local, "Você", state, true);
-  if (gcall.micBtn) gcall.micBtn.textContent = state.mic ? "Mudo" : "Ativar";
-  if (gcall.camBtn) gcall.camBtn.classList.toggle("off", !state.cam);
+  paintGroupTile($("#tile-me"), gcall.local, "Você", state, true);
+  setToggle($("#toggle-mic"), state.mic, "Silenciar microfone", "Ativar microfone");
+  setToggle($("#toggle-cam"), state.cam, "Desligar câmera", "Ligar câmera");
 }
 
 function paintMeshTile(peer) {
   if (!gcall) return;
-  if (!peer.el) peer.el = tileIn(gcall.grid, peer.conn);
-  paintMeshBox(peer.el, peer.stream, peer.name || "…", peer.state || { mic: true, cam: false }, false);
+  if (!peer.el) peer.el = groupTile(peer.conn);
+  paintGroupTile(peer.el, peer.stream, peer.name || "…", peer.state || { mic: true, cam: false }, false);
 }
 
 // ---------- chamada no app do Android ----------
@@ -8043,9 +8056,9 @@ document.addEventListener("click", (event) => {
 $("#audio-call").addEventListener("click", () => currentRoomEntry()?.group ? startOrJoinGroupCall("audio") : startCall("audio"));
 $("#video-call").addEventListener("click", () => currentRoomEntry()?.group ? startOrJoinGroupCall("video") : startCall("video"));
 $("#share-screen").addEventListener("click", () => (call?.local.screen ? toast("Você já está transmitindo.") : openShare()));
-$("#toggle-mic").addEventListener("click", toggleMic);
-$("#toggle-cam").addEventListener("click", toggleCam);
-$("#toggle-live").addEventListener("click", () => (call?.local.screen ? stopLive() : openShare()));
+$("#toggle-mic").addEventListener("click", () => gcall ? toggleGcallMic() : toggleMic());
+$("#toggle-cam").addEventListener("click", () => gcall ? toggleGcallCam() : toggleCam());
+$("#toggle-live").addEventListener("click", () => gcall ? toast("Transmitir a tela em grupo ainda não.") : (call?.local.screen ? stopLive() : openShare()));
 $("#stop-stream").addEventListener("click", () => stopLive());
 $("#stream-pip").classList.toggle("hidden", !canPip);
 $("#call-pip").classList.toggle("hidden", !inAndroid);
@@ -8069,7 +8082,7 @@ $("#toggle-chat").addEventListener("click", () => {
 $("#stream-full").addEventListener("click", toggleFullscreen);
 streamTile.addEventListener("dblclick", toggleFullscreen);
 $("#stream-volume").addEventListener("input", (event) => { streamVideo.volume = Number(event.target.value); });
-$("#end-call").addEventListener("click", () => teardown(true));
+$("#end-call").addEventListener("click", () => gcall ? leaveGroupCall() : teardown(true));
 $("#accept-call").addEventListener("click", acceptCall);
 $("#decline-call").addEventListener("click", declineCall);
 // Fechar/recarregar sai desta conexão; a sala só fica disponível se outra pessoa permanecer nela.

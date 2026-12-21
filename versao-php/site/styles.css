@@ -295,7 +295,7 @@ html.has-session #chat-view.hidden { display: grid !important; }
 /* ---------- barra lateral ---------- */
 /* A barra lateral rola sem barra de rolagem à vista (e nunca para o lado: o que não cabe termina em "…"). */
 .sidebar { display: flex; min-width: 0; flex-direction: column; justify-content: space-between; gap: 20px; padding: 28px 18px 18px; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; border-right: 1px solid var(--line); background: color-mix(in srgb, var(--bg-2) 90%, transparent); backdrop-filter: blur(14px); }
-.brand-row { display: flex; align-items: center; gap: 10px; padding: 0 6px; font-size: 25px; font-weight: 750; letter-spacing: -.035em; }
+.brand-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 6px; font-size: 25px; font-weight: 750; letter-spacing: -.035em; }
 .brand-initial { color: #d9a441; }
 .room-label { margin: 38px 8px 12px; color: var(--faint); font-size: 10px; font-weight: 600; letter-spacing: .18em; text-transform: uppercase; }
 .sidebar::-webkit-scrollbar { display: none; }
@@ -3138,21 +3138,7 @@ button.w-row { padding: 0; border: 0; background: none; text-align: left; text-d
 #watch-captions[aria-pressed="false"] { opacity: .4; }
 .watch-panel.no-captions #watch-chat-overlay { display: none; }
 
-/* Chamada em grupo (malha): painel em grade por cima de tudo. */
-.gcall { position: fixed; inset: 0; z-index: 70; display: flex; flex-direction: column; gap: 12px; padding: 16px; background: #0b0d12; color: #fff; }
-.gcall-head { display: flex; align-items: center; justify-content: center; font-size: 15px; opacity: .85; }
-.gcall-grid { flex: 1; display: grid; gap: 10px; align-content: center; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); overflow: auto; }
-.gcall-tile { position: relative; aspect-ratio: 3 / 4; max-height: 70vh; border-radius: 16px; overflow: hidden; background: #171a21; display: grid; place-items: center; }
-.gcall-tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.gcall-tile.mirror video { transform: scaleX(-1); }
-.gcall-tile.no-cam video { display: none; }
-.gcall-face { width: 84px; height: 84px; border-radius: 50%; overflow: hidden; }
-.gcall-tile:not(.no-cam) .gcall-face { display: none; }
-.gcall-name { position: absolute; left: 10px; bottom: 8px; font-size: 13px; padding: 2px 8px; border-radius: 999px; background: rgba(0,0,0,.45); }
-.gcall-tile.muted .gcall-name { color: #ff9a9a; }
-.gcall-controls { display: flex; gap: 10px; justify-content: center; }
-.gcall-btn { min-width: 84px; padding: 12px 18px; border: 0; border-radius: 999px; font-size: 15px; font-weight: 600; cursor: pointer; background: #2a2f3a; color: #fff; }
-.gcall-btn.off { background: #3a2a2a; }
-.gcall-btn.danger { background: #d9433f; }
-.gcall-btn.hidden { display: none; }
+/* Chamada em grupo: reusa o painel/tiles da chamada solo; só ajustes para N pessoas. */
+.stage.group-stage .tiles { flex-wrap: wrap; align-content: center; }
+.tile.mirror video { transform: scaleX(-1); }
 #call-button.ongoing { color: #19c37d; }
